@@ -1,0 +1,187 @@
+import { useEffect, useRef, useState } from 'react'
+import { AudioLines, BriefcaseBusiness, Check, ChevronLeft, ClipboardCheck, HeartPulse, CodeXml, GraduationCap, Hotel, Plus, Search, Settings2, Sparkles, UserRound, Wrench } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { categories, devicesSchema, difficulties, experienceLevels, interviewConfigSchema, interviewTypes, languages, personalities, questionCounts, type CareerField, type InterviewConfig, type InterviewDetail, type JobPosition } from '../../shared/contracts'
+import { api } from '../lib/api'
+import { useSession } from '../lib/session'
+import { devicesFrom, loadProfile, loadSettings } from '../lib/preferences'
+import { DeviceTest } from '../interview/DeviceTest'
+import { useVoices } from '../interview/speech'
+import { PageHeading, Problem, Spinner, title, useQuery } from '../ui'
+
+type Draft = InterviewConfig
+const steps = [
+  [BriefcaseBusiness, 'Career', 'Choose your career'],
+  [Settings2, 'Format', 'Configure your interview'],
+  [UserRound, 'Interviewer', 'Choose your interviewer'],
+  [AudioLines, 'Devices', 'Set up your devices'],
+  [ClipboardCheck, 'Review', 'Review and start'],
+] as const
+const defaultDraft: Draft = {
+  specialization: '', description: '', experience: 'fresh-graduate', interviewType: 'mixed',
+  difficulty: 'intermediate', questionCount: 5, interviewer: 'alex', personality: 'professional',
+  language: 'en-PH', mode: 'basic', consent: false, devices: devicesSchema.parse({}),
+}
+const fieldIcons: Record<string, typeof BriefcaseBusiness> = {
+  code: CodeXml, laptop: CodeXml, 'heart-pulse': HeartPulse, stethoscope: HeartPulse,
+  wrench: Wrench, 'graduation-cap': GraduationCap, hotel: Hotel,
+}
+
+export default function Setup() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const { session, preview, aiAvailable } = useSession()
+  const storageKey = `pixelhire.setup.${session?.user.id ?? 'demo'}`
+  const previous = (location.state as { config?: InterviewConfig } | null)?.config
+  const [restored] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { draft: Draft; step: number; customField: boolean; customPosition: boolean } | null } catch { return null }
+  })
+  const [draft, setDraft] = useState<Draft>(() => ({ ...defaultDraft, ...restored?.draft, ...previous, ...(previous ? { consent: false } : {}), devices: devicesSchema.parse(previous?.devices ?? restored?.draft.devices ?? {}) }))
+  const [step, setStep] = useState(previous ? 0 : Math.min(4, Math.max(0, restored?.step ?? 0)))
+  const [customField, setCustomField] = useState(Boolean(previous ? previous.customCareer : restored?.customField))
+  const [customPosition, setCustomPosition] = useState(Boolean(previous ? previous.customPosition : restored?.customPosition))
+  const [fieldSearch, setFieldSearch] = useState('')
+  const [jobSearch, setJobSearch] = useState('')
+  const [error, setError] = useState('')
+  const [working, setWorking] = useState(false)
+  const operation = useRef<{ fingerprint: string; key: string } | null>(null)
+  const voices = useVoices()
+  const fields = useQuery(signal => api<CareerField[]>('/careers', { signal }), 'careers')
+  const fieldId = draft.careerFieldId
+  const positions = useQuery(signal => fieldId ? api<JobPosition[]>(`/careers/${fieldId}/positions`, { signal }) : Promise.resolve([]), `positions-${fieldId}`)
+  const currentPositions = (positions.data ?? []).filter(position => position.careerFieldId === fieldId)
+  const selectedField = fields.data?.find(field => field.id === fieldId)
+  const selectedPosition = currentPositions.find(position => position.id === draft.jobPositionId)
+
+  useEffect(() => {
+    if (restored || previous) return
+    let current = true
+    void Promise.all([loadSettings(session?.user.id), loadProfile(session?.user.id, 'there')]).then(([settings, profile]) => {
+      if (!current) return
+      setDraft(value => ({
+        ...value, careerFieldId: value.careerFieldId ?? (profile.preferred_career_field_id || undefined),
+        jobPositionId: value.jobPositionId ?? (profile.preferred_job_position_id || undefined), specialization: value.specialization || profile.preferred_specialization,
+        experience: profile.experience_level, interviewer: settings.preferred_interviewer,
+        personality: settings.preferred_personality, interviewType: settings.preferred_interview_type,
+        difficulty: settings.preferred_difficulty, questionCount: settings.preferred_question_count,
+        language: settings.preferred_language, devices: devicesFrom(settings), mode: aiAvailable ? 'ai' : 'basic',
+      }))
+    }).catch(() => {})
+    return () => { current = false }
+  }, [aiAvailable, previous, restored, session?.user.id])
+
+  useEffect(() => {
+    sessionStorage.setItem(storageKey, JSON.stringify({ draft, step, customField, customPosition }))
+  }, [customField, customPosition, draft, step, storageKey])
+
+  function update<K extends keyof Draft>(key: K, value: Draft[K]) {
+    setError('')
+    setDraft(current => ({ ...current, [key]: value }))
+  }
+
+  function move(next: number) {
+    if (next > 0 && !validCareer()) { setError('Choose a career field and position, or enter your own.'); return }
+    setError('')
+    setStep(next)
+  }
+
+  function validCareer() {
+    return Boolean((customField ? draft.customCareer?.trim() && draft.customCareer.trim().length >= 2 : selectedField) &&
+      (customField || customPosition ? draft.customPosition?.trim() && draft.customPosition.trim().length >= 2 : draft.jobPositionId && (!positions.data || selectedPosition)))
+  }
+
+  async function start() {
+    if (working) return
+    const parsed = interviewConfigSchema.safeParse({ ...draft, mode: aiAvailable ? draft.mode : 'basic', careerFieldId: customField ? undefined : draft.careerFieldId,
+      customCareer: customField ? draft.customCareer : undefined, jobPositionId: customField || customPosition ? undefined : draft.jobPositionId,
+      customPosition: customField || customPosition ? draft.customPosition : undefined })
+    if (!parsed.success) { setError(parsed.error.issues[0]?.message ?? 'Check your interview configuration.'); return }
+    setWorking(true)
+    setError('')
+    const fingerprint = JSON.stringify(parsed.data)
+    if (operation.current?.fingerprint !== fingerprint) operation.current = { fingerprint, key: crypto.randomUUID() }
+    try {
+      const interview = await api<InterviewDetail>('/interviews/start', { method: 'POST', body: parsed.data, idempotencyKey: operation.current.key })
+      sessionStorage.removeItem(storageKey)
+      navigate(`/interview/${interview.session.id}`, { state: { autoStartCamera: parsed.data.devices.camera } })
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not start your interview.') }
+    finally { setWorking(false) }
+  }
+
+  return <><PageHeading eyebrow="PRACTICE STUDIO" title="New interview">Build a practice session around the role you want.</PageHeading>
+    {preview && <div className="notice demo-notice">Local demo · Use the question bank, try the interview controls, and review your transcript. Demo records reset when the server restarts.</div>}
+    <ol className="stepper" aria-label="Setup steps">{steps.map(([Icon, name], index) => <li key={name}><button type="button" aria-current={index === step ? 'step' : undefined} className={index === step ? 'current' : index < step ? 'done' : ''} disabled={index > step || working} onClick={() => move(index)}><span>{index < step ? <Check size={17}/> : <Icon size={17}/>}</span>{name}</button></li>)}</ol>
+    <section className="panel wizard" aria-label={steps[step][2]}>
+      <div className="wizard-heading"><span>Step {step + 1} of {steps.length}</span><h2>{steps[step][2]}</h2></div>
+      {step === 0 && <div className="stack">
+        <label>Search career fields<span className="search-field"><Search size={17}/><input value={fieldSearch} onChange={event => setFieldSearch(event.target.value)} placeholder="Try healthcare or engineering"/></span></label>
+        {fields.loading && !fields.data ? <Spinner text="Loading careers…"/> : null}
+        {fields.error && <Problem error={fields.error} retry={fields.reload}/>}
+        <div className="field-grid">{fields.data?.filter(field => `${field.name} ${field.description}`.toLowerCase().includes(fieldSearch.trim().toLowerCase())).map(field => {
+          const Icon = fieldIcons[field.icon] || BriefcaseBusiness
+          return <button type="button" className="select-card" key={field.id} aria-pressed={!customField && fieldId === field.id} onClick={() => {
+            if (fieldId === field.id && !customField) return
+            setCustomField(false); setCustomPosition(false); setJobSearch(''); setError('')
+            setDraft(value => ({ ...value, careerFieldId: field.id, jobPositionId: undefined, customCareer: undefined, customPosition: undefined, specialization: '', description: '' }))
+          }}><span className="feature-icon"><Icon size={18}/></span><span><strong>{field.name}</strong><small>{field.description}</small></span></button>
+        })}<button type="button" className="select-card" aria-pressed={customField} onClick={() => {
+          if (customField) return
+          setCustomField(true); setCustomPosition(true); setError('')
+          setDraft(value => ({ ...value, careerFieldId: undefined, jobPositionId: undefined, specialization: '', description: '' }))
+        }}><span className="feature-icon"><Plus size={18}/></span><span><strong>Custom career</strong><small>Enter a field and position.</small></span></button></div>
+        {customField && <label>Custom career field<input value={draft.customCareer ?? ''} maxLength={100} onChange={event => update('customCareer', event.target.value)}/></label>}
+        {fieldId && !customField && <div className="form-grid">
+          <label>Search job positions<input value={jobSearch} onChange={event => setJobSearch(event.target.value)} placeholder="Filter positions"/></label>
+          <label>Job position<select disabled={positions.loading && !currentPositions.length} value={customPosition ? 'custom' : draft.jobPositionId ?? ''} onChange={event => {
+            const custom = event.target.value === 'custom'
+            const jobPositionId = custom ? undefined : event.target.value || undefined
+            setCustomPosition(custom)
+            setDraft(value => ({ ...value, jobPositionId, customPosition: undefined, specialization: '', description: '' })); setError('')
+          }}><option value="">{positions.loading ? 'Loading positions…' : 'Choose a position'}</option>{currentPositions.filter(position => position.id === draft.jobPositionId || position.name.toLowerCase().includes(jobSearch.trim().toLowerCase())).map(position => <option key={position.id} value={position.id}>{position.name}</option>)}<option value="custom">Custom position</option></select></label>
+        </div>}
+        {fieldId && positions.error && <Problem error={positions.error} retry={positions.reload}/>}
+        {(customField || customPosition) && <label>Custom job position<input value={draft.customPosition ?? ''} maxLength={100} onChange={event => update('customPosition', event.target.value)}/></label>}
+        {(selectedPosition || customField || customPosition) && <label>Specialization <small>Optional</small><input list="specializations" value={draft.specialization} maxLength={120} onChange={event => update('specialization', event.target.value)}/><datalist id="specializations">{selectedPosition?.suggestedSpecializations.map(value => <option key={value} value={value}/>)}</datalist></label>}
+        {(customField || customPosition) && <label>Profession description <small>Optional</small><textarea value={draft.description} maxLength={600} onChange={event => update('description', event.target.value)}/></label>}
+      </div>}
+      {step === 1 && <div className="form-grid">
+        <Select label="Experience level" values={experienceLevels} value={draft.experience} change={value => update('experience', value)}/>
+        <Select label="Interview type" values={interviewTypes} value={draft.interviewType} change={value => update('interviewType', value)}/>
+        <Select label="Difficulty" values={difficulties} value={draft.difficulty} change={value => update('difficulty', value)}/>
+        <label>Number of questions<select value={draft.questionCount} onChange={event => update('questionCount', Number(event.target.value) as Draft['questionCount'])}>{questionCounts.map(value => <option key={value} value={value}>{value} questions</option>)}</select></label>
+        {categories.includes(draft.interviewType as typeof categories[number]) && <p className="muted">Practice focuses on {title(draft.interviewType).toLowerCase()} questions.</p>}
+      </div>}
+      {step === 2 && <div className="stack"><div className="interviewer-grid">
+        {(['alex', 'sarah'] as const).map(character => <button key={character} type="button" className="interviewer-choice" aria-pressed={draft.interviewer === character} onClick={() => update('interviewer', character)}><span className="character-preview"><img src={`/avatars/${character}/idle.png`} alt=""/></span><strong>{title(character)}</strong></button>)}
+      </div><Select label="Interviewer personality" values={personalities} value={draft.personality} change={value => update('personality', value)}/>
+      <DeviceTest character={draft.interviewer} language={draft.language} selectedVoice={draft.devices.voiceURI} speechRate={draft.devices.rate} /></div>}
+      {step === 3 && <div className="stack">
+        <DeviceTest character={draft.interviewer} language={draft.language} selectedVoice={draft.devices.voiceURI} speechRate={draft.devices.rate}/>
+        <div className="form-grid">
+          <Select label="Interview language" values={languages} value={draft.language} change={value => update('language', value)}/>
+          <label>Interviewer voice<select value={draft.devices.voiceURI} onChange={event => update('devices', { ...draft.devices, voiceURI: event.target.value })}><option value="">Browser default</option>{voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}</select></label>
+          <label>Speech rate<select value={draft.devices.rate} onChange={event => update('devices', { ...draft.devices, rate: Number(event.target.value) })}>{[.75, 1, 1.25, 1.5].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
+        </div>
+        <div className="form-grid">{([['voice', 'Voice playback'], ['subtitles', 'Subtitles'], ['microphone', 'Prefer answering by microphone'], ['camera', 'Start with a camera preview'], ['autoSubmit', 'Submit after sustained silence'], ['reducedMotion', 'Reduce animations']] as const).map(([key, label]) => <label className="checkbox-line" key={key}><input type="checkbox" checked={draft.devices[key]} onChange={event => update('devices', { ...draft.devices, [key]: event.target.checked })}/>{label}</label>)}</div>
+        <p className="muted">Browser speech recognition may process audio through the browser vendor. You can always type or edit your answers.</p>
+      </div>}
+      {step === 4 && <div className="stack">
+        <dl className="summary-grid">{Object.entries({ 'Career field': selectedField?.name ?? draft.customCareer, 'Job position': selectedPosition?.name ?? draft.customPosition,
+          Specialization: draft.specialization, Experience: title(draft.experience), Interview: title(draft.interviewType), Difficulty: title(draft.difficulty),
+          Interviewer: `${title(draft.interviewer)} · ${title(draft.personality)}`, Questions: draft.questionCount, Language: title(draft.language),
+          Devices: `${draft.devices.voice ? 'Voice on' : 'Voice off'} · ${draft.devices.subtitles ? 'Subtitles on' : 'Subtitles off'} · ${draft.devices.microphone ? 'Prefer microphone input' : 'Prefer typed input'} · ${draft.devices.camera ? 'Ask to start camera' : 'Camera off'} · ${draft.devices.autoSubmit ? 'Auto-submit' : 'Manual submit'}`,
+        }).filter(([,value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        <label>Practice mode<select value={aiAvailable ? draft.mode : 'basic'} onChange={event => update('mode', event.target.value as Draft['mode'])}><option value="basic">Basic question-bank practice</option><option value="ai" disabled={!aiAvailable}>AI-powered interview{!aiAvailable ? ' (unavailable)' : ''}</option></select></label>
+        {draft.mode === 'ai' && aiAvailable ? <label className="checkbox-line consent"><input type="checkbox" checked={draft.consent} onChange={event => update('consent', event.target.checked)}/><span>I understand that questions and submitted answers may be sent to Gemini, and free-tier submissions may be used to improve Google products. <Link to="/privacy" target="_blank">Read the privacy policy</Link>.</span></label> : <p className="muted">Basic practice uses the question bank and provides a transcript and completion summary. AI feedback and scores are unavailable in this mode.</p>}
+        <button type="button" className="text-button align-start" onClick={() => move(0)} disabled={working}>Edit configuration</button>
+      </div>}
+      {error && <Problem error={error}/>}
+      <div className="wizard-footer">{step > 0 ? <button type="button" className="button secondary" disabled={working} onClick={() => move(step - 1)}><ChevronLeft size={17}/> Back</button> : <Link to="/dashboard" className="button secondary">Cancel</Link>}
+        {step < 4 ? <button type="button" className="button primary" onClick={() => move(step + 1)}>Continue</button> : <button type="button" className="button primary" disabled={working} onClick={() => void start()}><Sparkles size={16}/>{working ? 'Starting…' : 'Start Interview'}</button>}
+      </div>
+    </section></>
+}
+
+export function Select<T extends string>({ label, values, value, change }: { label: string; values: readonly T[]; value: T; change: (value: T) => void }) {
+  return <label>{label}<select value={value} onChange={event => change(event.target.value as T)}>{values.map(option => <option key={option} value={option}>{title(option)}</option>)}</select></label>
+}

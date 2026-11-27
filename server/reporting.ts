@@ -1,0 +1,150 @@
+import { z } from 'zod'
+import { difficulties, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../shared/contracts.ts'
+import { ApiError, parse } from './http.ts'
+import type { InterviewRepository } from './persistence.ts'
+
+const number = z.string().regex(/^\d{1,5}$/).transform(Number)
+const score = number.pipe(z.number().min(0).max(100))
+const filterSchema = z.object({
+  career: z.string().max(100).optional(), position: z.string().max(100).optional(), specialization: z.string().max(120).optional(),
+  type: z.enum(interviewTypes).optional(), difficulty: z.enum(difficulties).optional(), status: z.enum(statuses).optional(),
+  from: z.iso.date().optional(), to: z.iso.date().optional(), minScore: score.optional(), maxScore: score.optional(),
+  page: number.pipe(z.number().min(1)).optional(), pageSize: number.pipe(z.number().min(1).max(100)).optional(),
+  sort: z.enum(['newest', 'oldest', 'highest', 'lowest', 'longest', 'score-desc', 'score-asc', 'duration']).optional(),
+  timezone: z.string().max(80).optional(),
+})
+
+type Filters = z.infer<typeof filterSchema>
+type Entry = Awaited<ReturnType<InterviewRepository['readHistory']>>[number]
+
+function filterValues(params: URLSearchParams) {
+  const values = Object.fromEntries([...params.entries()].filter(([, value]) => value !== ''))
+  const filters = parse(filterSchema, values)
+  if ((filters.from && filters.to && filters.from > filters.to) ||
+    (filters.minScore !== undefined && filters.maxScore !== undefined && filters.minScore > filters.maxScore)) {
+    throw new ApiError(400, 'invalid_filter_range', 'The filter start must be before the end.')
+  }
+  return filters
+}
+
+function makeCalendar(timezone: string) {
+  let formatter: Intl.DateTimeFormat
+  try {
+    formatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' })
+  } catch {
+    throw new ApiError(400, 'invalid_timezone', 'Choose a valid IANA timezone.')
+  }
+  return (date: string | Date) => {
+    const parts = formatter.formatToParts(typeof date === 'string' ? new Date(date) : date)
+    return ['year', 'month', 'day'].map((type) => parts.find((part) => part.type === type)?.value).join('-')
+  }
+}
+
+function matchesName(value: string, query?: string, id?: string) {
+  const normalized = query?.trim().toLowerCase()
+  return !normalized || id?.toLowerCase() === normalized || value.toLowerCase().includes(normalized)
+}
+
+function match(item: HistoryItem, filter: Filters, day: (date: string) => string) {
+  const { session, score } = item
+  const date = day(session.startedAt)
+  return matchesName(session.careerField, filter.career, session.config.careerFieldId) &&
+    matchesName(session.jobPosition, filter.position, session.config.jobPositionId) &&
+    matchesName(session.config.specialization, filter.specialization) &&
+    (!filter.type || session.config.interviewType === filter.type) && (!filter.difficulty || session.config.difficulty === filter.difficulty) &&
+    (!filter.status || session.status === filter.status) && (!filter.from || date >= filter.from) && (!filter.to || date <= filter.to) &&
+    (filter.minScore === undefined || (score !== null && score >= filter.minScore)) && (filter.maxScore === undefined || (score !== null && score <= filter.maxScore))
+}
+
+export async function history(repo: InterviewRepository, params: URLSearchParams, timezone: string): Promise<HistoryPage> {
+  const filters = filterValues(params)
+  const day = makeCalendar(filters.timezone || timezone)
+  const items = (await repo.readHistory()).map(({ item }) => item).filter((item) => match(item, filters, day))
+  const compare = (a: HistoryItem, b: HistoryItem) => b.session.startedAt.localeCompare(a.session.startedAt)
+  items.sort((a, b) => {
+    switch (filters.sort) {
+      case 'oldest': return compare(b, a)
+      case 'highest':
+      case 'score-desc': return (b.score ?? -1) - (a.score ?? -1) || compare(a, b)
+      case 'lowest':
+      case 'score-asc': return (a.score ?? 101) - (b.score ?? 101) || compare(a, b)
+      case 'longest':
+      case 'duration': return b.session.durationSeconds - a.session.durationSeconds || compare(a, b)
+      default: return compare(a, b)
+    }
+  })
+  const page = filters.page ?? 1
+  const pageSize = filters.pageSize ?? 10
+  return { items: items.slice((page - 1) * pageSize, page * pageSize), total: items.length, page, pageSize }
+}
+
+function distribution(items: Entry[], choose: (value: Entry) => string) {
+  const counts = new Map<string, number>()
+  for (const item of items) {
+    const name = choose(item)
+    counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return [...counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+}
+
+function offsetDay(day: string, diff: number) {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + diff * 86400000).toISOString().slice(0, 10)
+}
+
+function frequentImprovements(entries: Entry[]) {
+  const counts = new Map<string, { name: string; count: number }>()
+  for (const { evaluation } of entries) {
+    const seen = new Set<string>()
+    for (const text of evaluation?.improvementAreas ?? []) {
+      const name = text.trim().replace(/\s+/g, ' ')
+      const key = name.toLowerCase()
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      const existing = counts.get(key)
+      counts.set(key, { name: existing?.name ?? name, count: (existing?.count ?? 0) + 1 })
+    }
+  }
+  return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 5).map(({ name }) => name)
+}
+
+export async function analytics(repo: InterviewRepository, params: URLSearchParams, timezone: string): Promise<Analytics> {
+  const filters = filterValues(params)
+  const day = makeCalendar(filters.timezone || timezone)
+  const data = (await repo.readHistory()).filter(({ item }) => match(item, filters, day))
+  const completed = data.filter(({ item }) => ['completed', 'completed-without-evaluation'].includes(item.session.status))
+  const scores = data.flatMap(({ item, evaluation }) => item.score !== null && evaluation?.status === 'completed'
+    ? [{ date: item.session.completedAt || item.session.startedAt, score: item.score, skills: evaluation.categoryScores }] : [])
+    .sort((a, b) => a.date.localeCompare(b.date)).map((entry) => ({ ...entry, date: day(entry.date) }))
+  const evaluated = data.filter(({ evaluation }) => evaluation?.status === 'completed')
+  const active = completed.map(({ item }) => day(item.session.completedAt || item.session.startedAt))
+  const today = day(new Date())
+  const weekStart = offsetDay(today, -6)
+  const monthStart = offsetDay(today, -29)
+  const completedDays = new Set(active)
+  let anchor = completedDays.has(today) ? today : offsetDay(today, -1)
+  let streak = 0
+  while (completedDays.has(anchor)) {
+    streak += 1
+    anchor = offsetDay(anchor, -1)
+  }
+  const recommendations = new Map<string, number>()
+  for (const { evaluation } of evaluated) {
+    for (const topic of evaluation?.recommendedStudyTopics || []) recommendations.set(topic, (recommendations.get(topic) ?? 0) + 1)
+  }
+  return {
+    total: data.length, completed: completed.length, practiceSeconds: data.reduce((sum, { item }) => sum + item.session.durationSeconds, 0),
+    averageScore: scores.length ? Math.round(scores.reduce((sum, row) => sum + row.score, 0) / scores.length) : null,
+    highestScore: scores.length ? scores.reduce((best, row) => Math.max(best, row.score), 0) : null,
+    streak, weeklyActivity: active.filter((date) => date >= weekStart && date <= today).length,
+    monthlyActivity: active.filter((date) => date >= monthStart && date <= today).length,
+    trend: scores,
+    activity: distribution(completed, ({ item }) => day(item.session.completedAt || item.session.startedAt))
+      .map(({ name, count }) => ({ date: name, count })).sort((a, b) => a.date.localeCompare(b.date)),
+    careers: distribution(data, ({ item }) => item.session.careerField), types: distribution(data, ({ item }) => item.session.config.interviewType),
+    competencies: evaluated.flatMap(({ item, evaluation }) => evaluation?.professionalCompetencies.map(({ name, score }) => ({
+      career: item.session.careerField, position: item.session.jobPosition, date: day(item.session.completedAt || item.session.startedAt), name, score,
+    })) || []).sort((a, b) => a.date.localeCompare(b.date)),
+    recommendations: [...recommendations.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name),
+    improvementAreas: frequentImprovements(evaluated),
+  }
+}

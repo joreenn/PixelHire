@@ -1,0 +1,41 @@
+.ph-avatar {
+  display: grid;
+  aspect-ratio: 128 / 112;
+  place-items: center;
+  isolation: isolate;
+}
+
+.ph-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.ph-avatar[data-state="listening"]:not([data-reduced-motion]) img,
+.ph-avatar[data-state="idle"]:not([data-reduced-motion]) img {
+  transform-origin: center bottom;
+  animation: ph-breathe 4.5s ease-in-out infinite;
+}
+
+.ph-avatar-fallback {
+  display: grid;
+  min-width: 38%;
+  aspect-ratio: 1;
+  place-items: center;
+  border: 1px solid #8582be;
+  border-radius: 50%;
+  background: #433e72;
+  color: #f6f2ff;
+  font-size: 3rem;
+  font-weight: 650;
+}
+
+@keyframes ph-breathe {
+  50% { transform: scaleY(.993); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ph-avatar img { animation: none !important; }
+}

@@ -1,0 +1,26 @@
+project_id = "pixelhire"
+
+[api]
+port = 54321
+
+[db]
+port = 54322
+shadow_port = 54320
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[auth]
+site_url = "http://127.0.0.1:5173"
+additional_redirect_urls = [
+  "http://127.0.0.1:5173/dashboard",
+  "http://127.0.0.1:5173/reset-password",
+  "http://localhost:5173/dashboard",
+  "http://localhost:5173/reset-password"
+]
+enable_signup = true
+
+[auth.email]
+enable_signup = true
+enable_confirmations = true

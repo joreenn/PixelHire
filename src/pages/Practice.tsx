@@ -1,0 +1,127 @@
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
+import { Activity, Award, CalendarDays, Clock3, Flame, Plus, Target } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { difficulties, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../../shared/contracts'
+import { api } from '../lib/api'
+import { loadProfile } from '../lib/preferences'
+import { useSession } from '../lib/session'
+import { duration, Empty, formatDate, PageHeading, Problem, Spinner, title, useQuery } from '../ui'
+
+const DashboardCharts = lazy(() => import('./DashboardCharts'))
+
+export function useTimezone() {
+  const { session, name } = useSession()
+  return useQuery(() => loadProfile(session?.user.id, name), `profile-timezone-${session?.user.id ?? 'demo'}`).data?.timezone ?? 'Asia/Manila'
+}
+
+export function Dashboard() {
+  const { name, preview, session } = useSession()
+  const profile = useQuery(() => loadProfile(session?.user.id, name), `dashboard-profile-${session?.user.id}`)
+  const timezone = profile.data?.timezone ?? 'Asia/Manila'
+  const analytics = useQuery(signal => api<Analytics>(`/analytics?timezone=${encodeURIComponent(timezone)}`, { signal }), `dashboard-analytics-${timezone}`)
+  const history = useQuery(signal => api<HistoryPage>('/interviews?pageSize=5', { signal }), 'dashboard-history')
+  const displayName = profile.data?.full_name.split(' ')[0] || name.split(' ')[0]
+  const stats = analytics.data
+  const score = (value: number | null) => value === null ? '—' : `${value.toFixed(0)} / 100`
+  const tiles = stats ? [
+    [CalendarDays, 'Completed interviews', stats.completed], [Target, 'Average score', score(stats.averageScore)],
+    [Award, 'Highest score', score(stats.highestScore)], [Clock3, 'Practice time', duration(stats.practiceSeconds)],
+    [Flame, 'Practice streak', `${stats.streak} ${stats.streak === 1 ? 'day' : 'days'}`],
+  ] as const : []
+  return <><PageHeading eyebrow="YOUR WORKSPACE" title={preview ? 'Welcome to PixelHire' : `Welcome, ${displayName}`} actions={<Link className="button primary" to="/interview/setup"><Plus size={17}/> Start New Interview</Link>}>Practice at your pace and see how your answers improve.</PageHeading>
+    {preview && <div className="notice demo-notice">Local demo · Practice data is temporary and AI evaluation is disabled.</div>}
+    {analytics.loading && !stats && <Spinner text="Loading practice statistics…"/>}
+    {analytics.error && <Problem error={analytics.error} retry={analytics.reload}/>}
+    {stats && <div className="stat-grid">{tiles.map(([Icon, label, value]) => <article className="panel stat" key={label}><span className="feature-icon"><Icon size={18}/></span><p>{label}</p><strong>{value}</strong></article>)}</div>}
+    {stats && (stats.trend.length > 0 ? (
+      <Suspense fallback={<Spinner text="Loading performance charts…"/>}><DashboardCharts trend={stats.trend}/></Suspense>
+    ) : (
+      <div className="dashboard-panels">
+        <section className="panel content-panel"><h2>Interview score trend</h2><p className="muted">Complete an evaluated interview to see your first score.</p></section>
+        <section className="panel content-panel"><h2>Skill category performance</h2><p className="muted">Skill scores will appear as you complete evaluated interviews.</p></section>
+      </div>
+    ))}
+    <div className="dashboard-panels"><section className="panel content-panel"><h2>Practice activity</h2>
+      {stats && stats.activity.length > 0 ? <><div className="activity-row"><Activity size={19}/> <span>{stats.weeklyActivity} this week</span><span>{stats.monthlyActivity} this month</span></div><ul className="plain-list">{stats.careers.slice(0, 4).map(career => <li key={career.name}><span>{career.name}</span><strong>{career.count}</strong></li>)}</ul><Link to="/analytics">View performance analytics</Link></> : <p className="muted">Your practice activity will appear here after your first session.</p>}
+    </section><section className="panel content-panel"><h2>What to practice next</h2>{stats?.recommendations.length ? <ul>{stats.recommendations.slice(0, 5).map(recommendation => <li key={recommendation}>{recommendation}</li>)}</ul> : <p className="muted">Complete an evaluated interview to see recommendations based on your answers.</p>}{Boolean(stats?.improvementAreas?.length) && <><h3 className="subheading">Recurring feedback</h3><ul>{stats?.improvementAreas?.map(area => <li key={area}>{area}</li>)}</ul></>}</section></div>
+    <section className="panel content-panel"><div className="row-heading"><h2>Recent interviews</h2><Link to="/history">View history</Link></div>
+      {history.loading && !history.data && <Spinner/>}{history.error && <Problem error={history.error} retry={history.reload}/>}
+      {history.data && (history.data.items.length ? <InterviewTable items={history.data.items} timezone={timezone}/> : <Empty title="Your first practice is waiting"><Link className="button primary" to="/interview/setup">Set Up an Interview</Link></Empty>)}
+    </section></>
+}
+
+export function History() {
+  const [filters, setFilters] = useState<Record<string, string>>({})
+  const [page, setPage] = useState(1)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const [working, setWorking] = useState(false)
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const timezone = useTimezone()
+  const query = new URLSearchParams(Object.entries({ ...filters, page: String(page), pageSize: '10', timezone }).filter(([, value]) => value)).toString()
+  const result = useQuery(signal => api<HistoryPage>(`/interviews?${query}`, { signal }), query)
+
+  function update(values: Record<string, string>) { setFilters(values); setPage(1) }
+  async function remove() {
+    if (!removing || working) return
+    setWorking(true); setError('')
+    try {
+      await api(`/interviews/${removing}`, { method: 'DELETE' })
+      setRemoving(null); setMessage('Interview deleted.')
+      if (page > 1 && result.data?.items.length === 1) setPage(page - 1)
+      else result.reload()
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not delete the interview.') }
+    finally { setWorking(false) }
+  }
+
+  return <><PageHeading eyebrow="YOUR WORKSPACE" title="Interview history" actions={<Link className="button primary" to="/interview/setup"><Plus size={17}/> New Interview</Link>}>Resume a session or review your practice and feedback.</PageHeading>
+    <section className="panel content-panel"><Filters values={filters} change={update} history/>
+      {result.loading && <Spinner/>}{result.error && <Problem error={result.error} retry={result.reload}/>}
+      {message && <div className="notice" role="status">{message}</div>}
+      {!result.loading && result.data && (result.data.items.length ? <InterviewTable items={result.data.items} timezone={timezone} remove={id => { setError(''); setMessage(''); setRemoving(id) }}/> : <Empty title="No interviews found"><p>Try clearing your filters or start a new practice.</p></Empty>)}
+      {result.data && result.data.total > result.data.pageSize && <div className="pagination"><button type="button" className="button secondary" disabled={page <= 1 || result.loading} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {Math.ceil(result.data.total / result.data.pageSize)}</span><button type="button" className="button secondary" disabled={page >= Math.ceil(result.data.total / result.data.pageSize) || result.loading} onClick={() => setPage(page + 1)}>Next</button></div>}
+    </section>
+    {removing && <Confirm title="Delete this interview?" cancel={() => setRemoving(null)} confirm={() => void remove()} working={working} error={error}>The transcript and evaluation will be removed from your history.</Confirm>}
+  </>
+}
+
+export function Filters({ values, change, history = false }: { values: Record<string, string>; change: (values: Record<string, string>) => void; history?: boolean }) {
+  const [form, setForm] = useState(values)
+  const textFields = [['career', 'Career field'], ['position', 'Job position'], ['specialization', 'Specialization']] as const
+  const set = (key: string, value: string) => setForm(current => ({ ...current, [key]: value }))
+  return <form className="filters" onSubmit={event => { event.preventDefault(); change(form) }}>
+    <div className="form-grid filter-grid">{textFields.map(([key, label]) => <label key={key}>{label}<input value={form[key] ?? ''} maxLength={120} onChange={event => set(key, event.target.value)} /></label>)}
+      <label>Interview type<select value={form.type ?? ''} onChange={event => set('type', event.target.value)}><option value="">All types</option>{interviewTypes.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
+      <label>Difficulty<select value={form.difficulty ?? ''} onChange={event => set('difficulty', event.target.value)}><option value="">All difficulties</option>{difficulties.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
+      <label>From<input type="date" value={form.from ?? ''} onChange={event => set('from', event.target.value)}/></label>
+      <label>To<input type="date" min={form.from || undefined} value={form.to ?? ''} onChange={event => set('to', event.target.value)}/></label>
+      {history && <><label>Status<select value={form.status ?? ''} onChange={event => set('status', event.target.value)}><option value="">All statuses</option>{statuses.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
+        <label>Minimum score<input type="number" min="0" max="100" value={form.minScore ?? ''} onChange={event => set('minScore', event.target.value)}/></label>
+        <label>Maximum score<input type="number" min={form.minScore || '0'} max="100" value={form.maxScore ?? ''} onChange={event => set('maxScore', event.target.value)}/></label>
+        <label>Sort by<select value={form.sort ?? 'newest'} onChange={event => set('sort', event.target.value)}>{[['newest', 'Newest first'], ['oldest', 'Oldest first'], ['highest', 'Highest score'], ['lowest', 'Lowest score'], ['longest', 'Longest duration']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label></>}
+    </div><div className="actions"><button type="submit" className="button primary">Apply Filters</button><button type="button" className="button secondary" onClick={() => { setForm({}); change({}) }}>Clear Filters</button></div>
+  </form>
+}
+
+function InterviewTable({ items, timezone, remove }: { items: HistoryItem[]; timezone: string; remove?: (id: string) => void }) {
+  return <div className="table-scroll"><table><thead><tr><th scope="col">Position</th><th scope="col">Session</th><th scope="col">Date</th><th scope="col">Score</th><th scope="col">Actions</th></tr></thead><tbody>{items.map(({ session, score }) => {
+    const active = session.status === 'in-progress' || session.status === 'paused'
+    return <tr key={session.id}><td><strong>{session.jobPosition}</strong><small>{session.careerField}{session.config.specialization ? ` · ${session.config.specialization}` : ''}</small></td><td>{title(session.config.interviewType)} · {title(session.config.interviewer)}<small>{title(session.status)} · {title(session.config.difficulty)} · {duration(session.durationSeconds)}</small></td><td>{formatDate(session.startedAt, timezone)}</td><td>{score === null ? '—' : `${score}/100`}</td>
+      <td><div className="table-actions"><Link to={`/interview/${session.id}${active ? '' : '/results'}`}>{active ? 'Resume' : 'View Results'}</Link>{remove && <><Link to={`/interview/${session.id}/results#transcript`}>Transcript</Link><Link to="/interview/setup" state={{ config: session.config }}>Practice Again</Link><button type="button" className="text-button danger-text" onClick={() => remove(session.id)}>Delete</button></>}</div></td></tr>
+  })}</tbody></table></div>
+}
+
+export function Confirm({ title, children, cancel, confirm, working, error }: { title: string; children: string; cancel: () => void; confirm: () => void; working: boolean; error?: string }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
+  const messageId = useId()
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => { if (element?.open) element.close() }
+  }, [])
+  return <dialog ref={dialog} className="panel confirmation" aria-labelledby={titleId} aria-describedby={messageId} onCancel={event => {
+    event.preventDefault()
+    if (!working) cancel()
+  }}><h2 id={titleId}>{title}</h2><p id={messageId}>{children}</p>{error && <Problem error={error}/>}<div className="actions"><button type="button" autoFocus className="button secondary" disabled={working} onClick={cancel}>Cancel</button><button type="button" className="button danger" disabled={working} onClick={confirm}>{working ? 'Deleting…' : 'Delete'}</button></div></dialog>
+}

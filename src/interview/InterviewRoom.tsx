@@ -1,0 +1,511 @@
+import {
+  ArrowLeft, AudioLines, Captions, Clock3, LoaderCircle, Mic, MicOff, Pause, Play, RotateCcw,
+  Send, SkipForward, Square, UserRound, Video, VideoOff,
+} from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import type { AnswerInput, InterviewDetail, Question } from '../../shared/contracts'
+import { api } from '../lib/api'
+import { CameraPreview } from './DeviceTest'
+import { characterNames, InterviewerAvatar, preloadAvatar } from './InterviewerAvatar'
+import { useAudioActivity, useMediaDevice } from './media'
+import { canTransition, currentQuestion, formatClock, roomActivity, type RoomPhase } from './roomState'
+import { useSpeechRecognition, useSpeechSynthesis } from './speech'
+import './room.css'
+
+type Action = 'answer' | 'skip' | 'pause' | 'resume' | 'complete'
+type Operation = { action: Action; key: string; body?: unknown }
+
+function createOperation(action: Action, body?: unknown): Operation {
+  return { action, body, key: crypto.randomUUID() }
+}
+
+function useClock(running: boolean, initialSeconds: number) {
+  const [seconds, setSeconds] = useState(initialSeconds)
+  const accumulated = useRef(initialSeconds)
+  const started = useRef<number | null>(null)
+  useEffect(() => {
+    if (!running) return
+    const now = Date.now()
+    started.current = now
+    const sync = () => setSeconds(Math.floor(accumulated.current + (Date.now() - now) / 1_000))
+    sync()
+    const timer = window.setInterval(sync, 500)
+    return () => {
+      accumulated.current += (Date.now() - now) / 1_000
+      started.current = null
+      window.clearInterval(timer)
+    }
+  }, [running])
+  const elapsed = useCallback(() => Math.floor(accumulated.current + (started.current === null ? 0 : (Date.now() - started.current) / 1_000)), [])
+  return { seconds, elapsed }
+}
+
+function RoomControl({ label, text, children, onClick, disabled, pressed, danger }: {
+  label: string
+  text: string
+  children: ReactNode
+  onClick: () => void
+  disabled?: boolean
+  pressed?: boolean
+  danger?: boolean
+}) {
+  return (
+    <button type="button" className={`ph-control ${danger ? 'ph-control-danger' : ''}`} aria-label={label}
+      aria-pressed={pressed} title={label} disabled={disabled} onClick={onClick}>
+      {children}<span>{text}</span>
+    </button>
+  )
+}
+
+function EndDialog({ close, confirm }: { close: () => void; confirm: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => { dialog.current?.showModal() }, [])
+  return (
+    <dialog className="ph-end-dialog" ref={dialog} onCancel={(event) => { event.preventDefault(); close() }} aria-labelledby="ph-end-title">
+      <h2 id="ph-end-title">End this interview?</h2>
+      <p>Your submitted answers will be saved. Any text still in the answer editor will be discarded.</p>
+      <div className="ph-dialog-actions">
+        <button type="button" className="ph-secondary" onClick={close}>Keep practicing</button>
+        <button type="button" className="ph-danger" onClick={confirm}>End and view results</button>
+      </div>
+    </dialog>
+  )
+}
+
+function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialCamera: boolean }) {
+  const navigate = useNavigate()
+  const endpoint = `/interviews/${encodeURIComponent(sessionId)}`
+  const results = `/interview/${encodeURIComponent(sessionId)}/results`
+  const [detail, setDetail] = useState<InterviewDetail>()
+  const [phase, setPhase] = useState<RoomPhase>('IDLE')
+  const phaseRef = useRef<RoomPhase>('IDLE')
+  const [answer, setAnswer] = useState('')
+  const [subtitlesOverride, setSubtitlesOverride] = useState<boolean>()
+  const [confirmEnd, setConfirmEnd] = useState(false)
+  const [message, setMessage] = useState<string>()
+  const [countdown, setCountdown] = useState<number | null>(null)
+  const [autoCancelled, setAutoCancelled] = useState(false)
+  const [voiceCaptured, setVoiceCaptured] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  const typed = useRef(false)
+  const micWanted = useRef(false)
+  const cameraWasRequested = useRef(false)
+  const requestScope = useRef<AbortController | null>(null)
+  const inFlight = useRef(false)
+  const failed = useRef<Operation | undefined>(undefined)
+  const utteranceCycle = useRef(0)
+
+  const move = useCallback((to: RoomPhase) => {
+    if (!canTransition(phaseRef.current, to)) return false
+    phaseRef.current = to
+    setPhase(to)
+    return true
+  }, [])
+  const updateVoiceAnswer = useCallback((text: string) => {
+    setVoiceCaptured(true)
+    setAnswer((previous) => [previous.trim(), text].filter(Boolean).join(' ').slice(0, 5_000))
+  }, [])
+  const { start: startRecognition, stop: stopRecognition, ...recognition } = useSpeechRecognition(updateVoiceAnswer)
+  const { speak, cancel: cancelSpeech, ...speech } = useSpeechSynthesis()
+  const { start: startMic, stop: stopMic, ...mic } = useMediaDevice('microphone')
+  const { start: startCamera, stop: stopCamera, ...camera } = useMediaDevice('camera')
+  const { level, available: audioMeterAvailable } = useAudioActivity(mic.stream)
+  const question = currentQuestion(detail)
+  const interviewer = detail?.session.config.interviewer ?? 'alex'
+  const name = characterNames[interviewer]
+  const canAnswer = phase === 'LISTENING' || phase === 'ANSWER_REVIEW'
+  const canPause = canAnswer || phase === 'ASKING_QUESTION' || phase === 'GREETING'
+  const subtitles = subtitlesOverride ?? detail?.session.config.devices.subtitles ?? true
+  const timed = Boolean(detail && !['IDLE', 'INITIALIZING', 'PRELOADING_ASSETS', 'PAUSED', 'ERROR', 'COMPLETING', 'COMPLETED'].includes(phase))
+  const wholeClock = useClock(timed, 0)
+  const [answerStarted, setAnswerStarted] = useState<number | null>(null)
+  const [answerBase, setAnswerBase] = useState(0)
+  const [answerDisplay, setAnswerDisplay] = useState(0)
+  const [baseDuration, setBaseDuration] = useState(0)
+
+  const pauseAnswerClock = () => {
+    if (answerStarted === null) return
+    setAnswerBase((previous) => previous + Math.floor((Date.now() - answerStarted) / 1_000))
+    setAnswerStarted(null)
+  }
+
+  useEffect(() => {
+    if (answerStarted === null) { setAnswerDisplay(answerBase); return }
+    const update = () => setAnswerDisplay(answerBase + Math.floor((Date.now() - answerStarted) / 1_000))
+    update()
+    const timer = window.setInterval(update, 500)
+    return () => window.clearInterval(timer)
+  }, [answerStarted, answerBase])
+
+  const clearAnswer = useCallback(() => {
+    setAnswer('')
+    setAnswerStarted(null)
+    setAnswerBase(0)
+    setVoiceCaptured(false)
+    setAutoCancelled(false)
+    setCountdown(null)
+    typed.current = false
+  }, [])
+
+  const enterListening = useCallback((record: InterviewDetail) => {
+    if (!move('LISTENING')) return
+    setAnswerStarted((value) => value ?? Date.now())
+    if (micWanted.current) startRecognition(record.session.config.language)
+  }, [move, startRecognition])
+
+  const interruptSpeech = useCallback(() => {
+    utteranceCycle.current++
+    cancelSpeech()
+  }, [cancelSpeech])
+
+  const playQuestion = useCallback(async (record: InterviewDetail, next: Question, options: { greeting?: boolean; repeat?: boolean; silent?: boolean } = {}) => {
+    const config = record.session.config
+    const spoken = !options.silent && (config.devices.voice || options.repeat)
+    const key = ++utteranceCycle.current
+    if (spoken) {
+      if (!move(options.greeting ? 'GREETING' : 'ASKING_QUESTION')) return
+      await stopRecognition()
+      if (key !== utteranceCycle.current) return
+      if (options.greeting) {
+        await speak(`Hi, I'm ${characterNames[config.interviewer]}. I'll be your virtual interviewer today. You can use your microphone or type your answers. Let's get started.`, {
+          character: config.interviewer, language: config.language, voiceURI: config.devices.voiceURI, rate: config.devices.rate,
+        })
+        if (key !== utteranceCycle.current) return
+        move('ASKING_QUESTION')
+      }
+      await speak(options.repeat || !next.acknowledgment ? next.text : `${next.acknowledgment} ${next.text}`, {
+        character: config.interviewer, language: config.language, voiceURI: config.devices.voiceURI, rate: config.devices.rate,
+      })
+    }
+    if (key === utteranceCycle.current) enterListening(record)
+  }, [enterListening, move, speak, stopRecognition])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    requestScope.current = controller
+    async function load() {
+      try {
+        move('INITIALIZING')
+        setMessage(undefined)
+        let record = await api<InterviewDetail>(endpoint, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        if (!['in-progress', 'paused'].includes(record.session.status)) {
+          move('COMPLETED')
+          navigate(results, { replace: true })
+          return
+        }
+        move('PRELOADING_ASSETS')
+        setDetail(record)
+        setBaseDuration(record.session.durationSeconds)
+        const nextRecord = record.session.status === 'in-progress' && !currentQuestion(record) && record.answers.length < record.session.config.questionCount
+          ? api<InterviewDetail>(`${endpoint}/resume`, { method: 'POST', idempotencyKey: crypto.randomUUID(), signal: controller.signal })
+          : Promise.resolve(record)
+        const [loaded] = await Promise.all([nextRecord, preloadAvatar(record.session.config.interviewer)])
+        if (controller.signal.aborted) return
+        record = loaded
+        setDetail(record)
+        const next = currentQuestion(record)
+        if (record.session.status === 'paused') { move('PAUSED'); return }
+        if (initialCamera && record.session.config.devices.camera && !cameraWasRequested.current) {
+          cameraWasRequested.current = true
+          void startCamera()
+        }
+        if (!next) {
+          if (record.answers.length === record.session.config.questionCount) { move('LISTENING'); return }
+          throw new Error('The next question is unavailable. Try reloading your saved interview.')
+        }
+        const silent = navigator.userActivation?.hasBeenActive === false
+        void playQuestion(record, next, { greeting: !record.answers.length, silent })
+      } catch (error) {
+        if (controller.signal.aborted) return
+        move('ERROR')
+        setMessage(error instanceof Error ? error.message : 'The interview could not be loaded. Try again.')
+      }
+    }
+    void load()
+    return () => {
+      controller.abort()
+      interruptSpeech()
+      micWanted.current = false
+    }
+  }, [endpoint, initialCamera, interruptSpeech, move, navigate, playQuestion, refresh, results, startCamera])
+
+  const stopDevices = () => {
+    micWanted.current = false
+    stopMic()
+    stopCamera()
+  }
+
+  const run = async (initial: Operation, snapshot: InterviewDetail) => {
+    const signal = requestScope.current?.signal
+    if (!signal || signal.aborted || inFlight.current) return
+    inFlight.current = true
+    let operation = initial
+    let record = snapshot
+    const phases: Partial<Record<Action, RoomPhase>> = { answer: 'PROCESSING_ANSWER', skip: 'PROCESSING_ANSWER', pause: 'PAUSED', complete: 'COMPLETING' }
+    try {
+      setMessage(undefined)
+      setCountdown(null)
+      interruptSpeech()
+      pauseAnswerClock()
+      const target = phases[operation.action]
+      if (target) move(target)
+      if (operation.action === 'pause' || operation.action === 'complete') stopDevices()
+      await stopRecognition()
+      if (signal.aborted) return
+
+      if (operation.action !== 'complete') {
+        record = await api<InterviewDetail>(`${endpoint}/${operation.action}`, {
+          method: 'POST', body: operation.body, idempotencyKey: operation.key, signal,
+        })
+        if (signal.aborted) return
+        setDetail(record)
+        if (operation.action === 'answer' || operation.action === 'skip') clearAnswer()
+        if (operation.action === 'pause') {
+          failed.current = undefined
+          return
+        }
+        if (record.answers.length >= record.session.config.questionCount) {
+          operation = createOperation('complete', { early: false })
+          move('COMPLETING')
+          stopDevices()
+        } else {
+          const next = currentQuestion(record)
+          if (!next) throw new Error('The next question could not be opened. Retry to recover your saved answer.')
+          failed.current = undefined
+          if (operation.action !== 'resume') move('GENERATING_QUESTION')
+          void playQuestion(record, next)
+          return
+        }
+      }
+
+      const config = record.session.config
+      const closing = config.devices.voice
+        ? speak('Thank you for practicing with me today. Your interview is finished.', {
+          character: config.interviewer, language: config.language, rate: config.devices.rate, voiceURI: config.devices.voiceURI,
+        })
+        : Promise.resolve()
+      const [completed] = await Promise.all([
+        api<InterviewDetail>(`${endpoint}/complete`, {
+          method: 'POST', body: operation.body, idempotencyKey: operation.key, signal,
+        }),
+        closing,
+      ])
+      if (signal.aborted) return
+      failed.current = undefined
+      clearAnswer()
+      setDetail(completed)
+      move('COMPLETED')
+      navigate(results, { replace: true })
+    } catch (error) {
+      if (signal.aborted) return
+      interruptSpeech()
+      stopDevices()
+      failed.current = operation
+      move('ERROR')
+      setMessage(error instanceof Error ? error.message : 'The connection was interrupted. Retry to continue.')
+    } finally {
+      if (!signal.aborted) inFlight.current = false
+    }
+  }
+
+  const submit = (skip = false) => {
+    if (!detail || !question || !canAnswer || !skip && (!answer.trim() || recognition.interim)) return
+    const durationSeconds = Math.min(7_200, answerBase + (answerStarted === null ? 0 : Math.floor((Date.now() - answerStarted) / 1_000)))
+    const method: AnswerInput['method'] = voiceCaptured ? typed.current ? 'mixed' : 'voice' : 'text'
+    const common = { questionId: question.id, durationSeconds }
+    void run(createOperation(skip ? 'skip' : 'answer', skip ? common : { ...common, text: answer, method }), detail)
+  }
+
+  const submitCurrent = useRef(submit)
+  useEffect(() => { submitCurrent.current = submit })
+  const quiet = level < 0.16
+  const canAutoSubmit = Boolean(detail?.session.config.devices.autoSubmit && canAnswer && !confirmEnd && quiet && mic.stream && audioMeterAvailable &&
+    recognition.status === 'listening' && voiceCaptured && !recognition.interim && answer.trim() && !autoCancelled)
+  useEffect(() => {
+    if (!canAutoSubmit) { setCountdown(null); return }
+    const deadline = Date.now() + 7_000
+    const timer = window.setInterval(() => {
+      const left = Math.ceil((deadline - Date.now()) / 1_000)
+      setCountdown(left > 0 && left <= 3 ? left : null)
+      if (left <= 0) {
+        window.clearInterval(timer)
+        submitCurrent.current()
+      }
+    }, 200)
+    return () => window.clearInterval(timer)
+  }, [canAutoSubmit, answer])
+
+  const toggleMic = async () => {
+    if (mic.stream || mic.pending) {
+      micWanted.current = false
+      stopMic()
+      await stopRecognition()
+      return
+    }
+    if (!detail || !canAnswer || !recognition.supported) return
+    const connected = await startMic()
+    if (!connected) return
+    if (!['LISTENING', 'ANSWER_REVIEW'].includes(phaseRef.current)) { stopMic(); return }
+    micWanted.current = true
+    startRecognition(detail.session.config.language)
+  }
+
+  const retry = () => {
+    if (failed.current && detail) void run(failed.current, detail)
+    else setRefresh((value) => value + 1)
+  }
+
+  const end = (early: boolean) => {
+    if (!detail) return
+    setConfirmEnd(false)
+    void run(createOperation('complete', { early }), detail)
+  }
+
+  const status = recognition.status === 'listening' && canAnswer ? 'Listening to your answer' : roomActivity[phase].label
+  const questionCount = detail?.session.config.questionCount
+  const activeNumber = question?.number ?? (detail?.answers.length || 1)
+  const showFinish = Boolean(detail && !question && detail.answers.length >= detail.session.config.questionCount && canAnswer)
+  const busy = ['PROCESSING_ANSWER', 'GENERATING_QUESTION', 'COMPLETING', 'INITIALIZING', 'PRELOADING_ASSETS'].includes(phase)
+  const warning = message ?? mic.error ?? recognition.error ?? camera.error ?? speech.error
+
+  return (
+    <main className="ph-room">
+      <header className="ph-room-header">
+        <div className="ph-room-heading">
+          <Link to="/dashboard" className="ph-room-back" aria-label="Back to dashboard"><ArrowLeft size={18} /></Link>
+          <div>
+            <div className="ph-room-brand">PixelHire <span>Interview studio</span></div>
+            <h1>{detail?.session.jobPosition ?? 'Practice interview'}</h1>
+            {detail && <p>{detail.session.careerField} <span aria-hidden="true">·</span> <span className="ph-capitalize">{detail.session.config.interviewType} interview</span></p>}
+          </div>
+        </div>
+        {detail && <div className="ph-room-progress">
+          <span className="ph-room-clock"><Clock3 size={15} /> {formatClock(baseDuration + wholeClock.seconds)}</span>
+          <span>Question {Math.min(activeNumber, questionCount ?? 1)} of {questionCount}</span>
+          <progress max={questionCount} value={Math.min(activeNumber, questionCount ?? 1)} aria-label="Interview question progress" />
+        </div>}
+      </header>
+
+      {warning && (
+        <div className="ph-room-notice" role={phase === 'ERROR' ? 'alert' : 'status'}>
+          {warning}
+          {phase === 'ERROR' && <button type="button" className="ph-secondary" onClick={retry}>Try again</button>}
+        </div>
+      )}
+
+      <div className="ph-room-grid">
+        <section className="ph-stage" aria-label="Virtual interviewer">
+          <div className="ph-stage-scene">
+            <InterviewerAvatar character={interviewer} state={roomActivity[phase].avatar} speaking={speech.speaking}
+              reducedMotion={detail?.session.config.devices.reducedMotion} className="ph-stage-portrait" />
+            <span className="ph-stage-status" role="status"><i data-active={canAnswer || speech.speaking || undefined} />{status}</span>
+            <span className="ph-stage-name">{name} <span>Virtual interviewer</span></span>
+            <div className="ph-self-view">
+              {camera.stream ? <CameraPreview stream={camera.stream} /> : <UserRound size={27} aria-hidden="true" />}
+              <span>You {recognition.status === 'listening' ? <Mic size={13} /> : <MicOff size={13} />}</span>
+            </div>
+            {phase === 'PAUSED' && (
+              <div className="ph-stage-overlay">
+                <Pause size={24} aria-hidden="true" />
+                <strong>Interview paused</strong>
+                <button type="button" className="ph-primary" disabled={inFlight.current} onClick={() => detail && void run(createOperation('resume'), detail)}>
+                  <Play size={16} /> Resume interview
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className={`ph-question ${subtitles ? '' : 'ph-question-hidden'}`} aria-live="polite">
+            <div className="ph-question-meta">
+              <span>{question ? `Question ${question.number}` : status}</span>
+              {question && <span className="ph-question-category">{question.category}{question.isFollowUp ? ' follow-up' : ''}</span>}
+              {question?.source === 'bank' && <span className="ph-question-source">Question bank</span>}
+            </div>
+            {question && <>
+              {question.acknowledgment && <span className="ph-question-ack">{question.acknowledgment}</span>}
+              <p>{question.text}</p>
+            </>}
+          </div>
+          {!subtitles && question && <button type="button" className="ph-subtitle-reveal" onClick={() => setSubtitlesOverride(true)}>Show question text</button>}
+          {detail?.notice && <p className="ph-room-source-notice">{detail.notice}</p>}
+        </section>
+
+        <section className="ph-answer-panel" aria-labelledby="ph-answer-title">
+          <div className="ph-answer-heading">
+            <div className="ph-answer-icon"><AudioLines size={20} aria-hidden="true" /></div>
+            <div><h2 id="ph-answer-title">Your answer</h2><p>{detail?.session.config.devices.microphone ? 'Speak or type your response.' : 'Type your response or enable your microphone.'}</p></div>
+          </div>
+          <div className="ph-answer-content">
+            <label htmlFor="ph-answer-field">Answer transcript</label>
+            <textarea id="ph-answer-field" value={answer} maxLength={5000} readOnly={!canAnswer || !question} rows={8}
+              placeholder="Your answer will appear here. You can also type it yourself."
+              onFocus={() => { if (phase === 'LISTENING') move('ANSWER_REVIEW') }}
+              onChange={(event) => { typed.current = true; setAnswer(event.target.value) }} aria-describedby="ph-answer-hint" />
+            {recognition.interim && <p className="ph-interim" aria-live="off"><em>{recognition.interim}</em></p>}
+            <div className="ph-answer-meta"><span id="ph-answer-hint">{recognition.interim ? 'Listening for the rest of your answer…' : 'Review your answer before submitting.'}</span><span>{answer.length.toLocaleString()} / 5,000</span></div>
+            <div className="ph-audio-row">
+              <span className="ph-audio-meter" role="img" data-active={Boolean(mic.stream) || undefined} aria-label={mic.stream ? !audioMeterAvailable ? 'Microphone active' : quiet ? 'Microphone quiet' : 'Sound detected' : 'Microphone muted'}>
+                {Array.from({ length: 13 }, (_, index) => <i key={index} style={{ height: `${6 + (index % 4) * 2 + Math.max(0, level * 22 - Math.abs(index - 6) * 2)}px` }} />)}
+              </span>
+              <span>{formatClock(answerDisplay)}</span>
+            </div>
+            {detail?.session.config.devices.microphone && recognition.supported && !mic.stream && canAnswer && question &&
+              <button type="button" className="ph-start-mic" disabled={mic.pending} onClick={() => void toggleMic()}>
+                <Mic size={15} /> {mic.pending ? 'Opening microphone…' : 'Start microphone'}
+              </button>}
+            {!recognition.supported && <p className="ph-device-help">Speech recognition is unavailable in this browser. You can type your answer.</p>}
+            {detail?.session.config.devices.voice && !speech.supported && <p className="ph-device-help">Voice playback is unavailable. Read the interview question to continue.</p>}
+            {countdown !== null && <div className="ph-auto-submit" role="status">Submitting in {countdown}s <button type="button" onClick={() => setAutoCancelled(true)}>Cancel auto-submit</button></div>}
+          </div>
+          <div className="ph-answer-actions">
+            {showFinish ? <button className="ph-primary" type="button" onClick={() => end(false)}>View results</button> : (
+              <button className="ph-primary" type="button" disabled={!canAnswer || !question || !answer.trim() || Boolean(recognition.interim)} onClick={() => submit()}>
+                {busy ? <LoaderCircle className="ph-spinner" size={17} /> : <Send size={17} />}
+                {phase === 'PROCESSING_ANSWER' ? 'Saving answer…' : 'Submit answer'}
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <nav className="ph-room-controls" aria-label="Interview controls">
+        <div className="ph-controls-primary">
+          <RoomControl label={mic.pending ? 'Cancel microphone request' : mic.stream ? 'Mute microphone' : 'Enable microphone'} text="Mic" pressed={Boolean(mic.stream)}
+            disabled={!recognition.supported || (!canAnswer && !mic.stream)} onClick={() => void toggleMic()}>
+            {mic.stream ? <Mic size={19} /> : <MicOff size={19} />}
+          </RoomControl>
+          <RoomControl label={camera.pending ? 'Cancel camera request' : camera.stream ? 'Disable camera' : 'Enable camera'} text="Camera" pressed={Boolean(camera.stream)}
+            disabled={!detail || phase === 'PAUSED' || phase === 'COMPLETING' || phase === 'ERROR'} onClick={() => camera.stream || camera.pending ? stopCamera() : void startCamera()}>
+            {camera.stream ? <Video size={19} /> : <VideoOff size={19} />}
+          </RoomControl>
+          <RoomControl label="Toggle subtitles" text="Subtitles" pressed={subtitles} onClick={() => setSubtitlesOverride(!subtitles)}><Captions size={19} /></RoomControl>
+        </div>
+        <div className="ph-controls-secondary">
+          <RoomControl label="Repeat question" text="Repeat" disabled={!canAnswer || !question || !speech.supported}
+            onClick={() => {
+              if (!detail || !question) return
+              pauseAnswerClock()
+              void playQuestion(detail, question, { repeat: true })
+            }}><RotateCcw size={19} /></RoomControl>
+          <RoomControl label="Skip question" text="Skip" disabled={!canAnswer || !question} onClick={() => submit(true)}><SkipForward size={19} /></RoomControl>
+          {phase === 'PAUSED' ? (
+            <RoomControl label="Resume interview from toolbar" text="Resume" onClick={() => detail && void run(createOperation('resume'), detail)}><Play size={19} /></RoomControl>
+          ) : (
+            <RoomControl label="Pause interview" text="Pause" disabled={!detail || !canPause}
+              onClick={() => void (detail && run(createOperation('pause', { durationSeconds: baseDuration + wholeClock.elapsed() }), detail))}><Pause size={19} /></RoomControl>
+          )}
+          <RoomControl label="End interview" text="End" danger disabled={!detail || busy || phase === 'ERROR'} onClick={() => setConfirmEnd(true)}><Square size={17} /></RoomControl>
+        </div>
+      </nav>
+      {confirmEnd && <EndDialog close={() => setConfirmEnd(false)} confirm={() => end(true)} />}
+    </main>
+  )
+}
+
+export default function InterviewRoom({ sessionId }: { sessionId: string }) {
+  const location = useLocation()
+  const navigation = useNavigationType()
+  return <SessionRoom key={sessionId} sessionId={sessionId} initialCamera={navigation === 'PUSH' && location.state?.autoStartCamera === true} />
+}

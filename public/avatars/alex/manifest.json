@@ -1,0 +1,19 @@
+{
+  "name": "Alex",
+  "placeholder": true,
+  "width": 128,
+  "height": 112,
+  "frames": {
+    "idle": "idle.png",
+    "smile": "smile.png",
+    "listening": "listening.png",
+    "thinking": "thinking.png",
+    "blink-half": "blink-half.png",
+    "blink-closed": "blink-closed.png",
+    "mouth-closed": "mouth-closed.png",
+    "mouth-half": "mouth-half.png",
+    "mouth-open": "mouth-open.png",
+    "mouth-round": "mouth-round.png",
+    "mouth-wide": "mouth-wide.png"
+  }
+}

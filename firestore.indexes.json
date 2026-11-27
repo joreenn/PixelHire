@@ -1,0 +1,13 @@
+{
+  "indexes": [],
+  "fieldOverrides": [
+    { "collectionGroup": "interviews", "fieldPath": "answers", "indexes": [] },
+    { "collectionGroup": "interviews", "fieldPath": "questions", "indexes": [] },
+    { "collectionGroup": "interviews", "fieldPath": "evaluation", "indexes": [] },
+    { "collectionGroup": "interviews", "fieldPath": "evaluationSummary", "indexes": [] },
+    { "collectionGroup": "interviews", "fieldPath": "session.config", "indexes": [] },
+    { "collectionGroup": "referenceData", "fieldPath": "questions", "indexes": [] },
+    { "collectionGroup": "referenceData", "fieldPath": "careerFields", "indexes": [] },
+    { "collectionGroup": "referenceData", "fieldPath": "jobPositions", "indexes": [] }
+  ]
+}

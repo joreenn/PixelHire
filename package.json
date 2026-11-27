@@ -1,0 +1,66 @@
+{
+  "name": "pixelhire",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "vite",
+    "dev:demo": "vite --mode demo",
+    "dev:firebase": "vite --mode firebase",
+    "firebase:emulators": "firebase emulators:start --only auth,firestore --project demo-pixelhire",
+    "firebase:seed": "node --env-file=.env.local scripts/seed-firestore.ts",
+    "firebase:seed:emulator": "node --env-file=.env.firebase scripts/seed-firestore.ts",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "lint": "eslint .",
+    "typecheck": "tsc -b",
+    "test": "vitest run",
+    "test:e2e": "node scripts/playwright.mjs test",
+    "test:e2e:install": "node scripts/playwright.mjs install chromium",
+    "test:firebase": "firebase emulators:exec --only auth,firestore --project demo-pixelhire \"node --env-file=.env.firebase tests/firebase/smoke.ts\"",
+    "test:e2e:firebase": "firebase emulators:exec --only auth,firestore --project demo-pixelhire \"node --env-file=.env.firebase scripts/playwright.mjs test --config playwright.firebase.config.ts\"",
+    "check:seed": "node supabase/generate-seed.ts --check"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource-variable/pixelify-sans": "5.3.0",
+    "@google/genai": "3.6.1",
+    "firebase": "13.4.0",
+    "firebase-admin": "14.5.1",
+    "framer-motion": "14.14.0",
+    "lucide-react": "1.82.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router-dom": "7.18.7",
+    "recharts": "3.11.1",
+    "zod": "4.6.7"
+  },
+  "overrides": {
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "1.14.7"
+    }
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.65.1",
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "eslint": "10.15.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.14.0",
+    "jsdom": "31.0.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

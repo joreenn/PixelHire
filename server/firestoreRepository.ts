@@ -1,0 +1,380 @@
+import { createHash, randomUUID } from 'node:crypto'
+import type { DocumentReference, Firestore, QueryDocumentSnapshot, Transaction } from 'firebase-admin/firestore'
+import { defaultProfile, defaultSettings, profileSchema, settingsSchema, type Profile, type Settings } from '../shared/account.ts'
+import type { Answer, BankQuestion, CareerField, Evaluation, InterviewConfig, InterviewSession, JobPosition, Question } from '../shared/contracts.ts'
+import type { AIQuota } from './gemini.ts'
+import { ApiError } from './http.ts'
+import type { EvaluationSummary, HistoryEntry, InterviewRepository, OperationClaim, OperationLease, StoredDetail } from './persistence.ts'
+
+const leaseMs = 150_000
+const projectUsageCollection = 'projectDailyUsage'
+const referenceTtl = 60_000
+const referenceCache = new WeakMap<Firestore, Map<string, { expires: number; value: Promise<unknown> }>>()
+const childCollections = ['interviews', 'operations', 'dailyUsage', 'aiInterviews', 'aiRequests', 'rateLimits'] as const
+type ChildCollection = (typeof childCollections)[number]
+type UserRecord = { deleting?: boolean; profile?: Profile; settings?: Settings }
+type OperationRecord = {
+  status: 'claimed' | 'pending' | 'finished'
+  sessionId: string | null
+  type: string
+  fingerprint: string
+  token: string | null
+  expires: number
+}
+type UsageRecord = { interviews: number; requests: number }
+type CatalogRecord = { careerFields: CareerField[]; jobPositions: JobPosition[] }
+type StoredQuestion = Question & { parentQuestionId: string | null }
+type SessionRecord = {
+  session: InterviewSession
+  questions: StoredQuestion[]
+  answers: Answer[]
+  evaluation: Evaluation | null
+  activeSince: string | null
+  startKey: string
+  aiRequestCount: number
+  model: string | null
+}
+
+const fields = ['session', 'evaluation.status', 'evaluation.overallScore', 'evaluation.categoryScores',
+  'evaluation.professionalCompetencies', 'evaluation.recommendedStudyTopics', 'evaluation.improvementAreas']
+const utcDay = () => new Date().toISOString().slice(0, 10)
+const keyHash = (key: string) => createHash('sha256').update(key).digest('hex')
+
+function cleanSession(session: InterviewSession): InterviewSession {
+  const { config } = session
+  return { ...session, config: Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined)) as InterviewConfig }
+}
+
+function activeUser(user?: UserRecord) {
+  if (user?.deleting) throw new ApiError(410, 'account_deleted', 'This PixelHire account is being deleted.')
+}
+
+function missingInterview(): never {
+  throw new ApiError(404, 'interview_not_found', 'This interview could not be found.')
+}
+
+function unseeded(): never {
+  throw new ApiError(503, 'reference_data_unavailable', 'Career reference data is unavailable. Seed the Firestore catalog and question bank.')
+}
+
+async function storage<T>(call: () => Promise<T>) {
+  try {
+    return await call()
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    throw new ApiError(503, 'database_error', 'Your practice data is temporarily unavailable. Try again.')
+  }
+}
+
+export class FirestoreRepository implements InterviewRepository {
+  private readonly db: Firestore
+  private readonly user: DocumentReference
+
+  constructor(db: Firestore, userId: string) {
+    if (!userId || userId.includes('/') || userId === '.' || userId === '..' || /^__.*__$/.test(userId)) {
+      throw new ApiError(403, 'invalid_identity', 'This account cannot access PixelHire.')
+    }
+    this.db = db
+    this.user = db.collection('users').doc(userId)
+  }
+
+  private document(collection: ChildCollection, id: string) {
+    return this.user.collection(collection).doc(id)
+  }
+
+  private sessionRef(id: string) {
+    return this.document('interviews', id)
+  }
+
+  private operation(key: string) {
+    return this.document('operations', keyHash(key))
+  }
+
+  private transaction<T>(work: (tx: Transaction) => Promise<T>) {
+    return storage(() => this.db.runTransaction(work))
+  }
+
+  private assertLease(state: OperationRecord | undefined, id: string, lease: OperationLease, type = 'session_mutex') {
+    if (state?.status !== 'claimed' || state.sessionId !== id || state.type !== type || state.token !== lease.token || state.expires <= Date.now()) {
+      throw new ApiError(409, 'operation_expired', 'Another action changed this interview. Retry to load the saved progress.')
+    }
+  }
+
+  private async mutateSession<T>(id: string, lease: OperationLease, write: (tx: Transaction, ref: DocumentReference, current: SessionRecord) => T) {
+    return this.transaction(async (tx) => {
+      const ref = this.sessionRef(id)
+      const [user, operation, saved] = await tx.getAll(this.user, this.operation(lease.key), ref)
+      activeUser(user.data())
+      const current = saved.data() as SessionRecord | undefined
+      if (!current) missingInterview()
+      this.assertLease(operation.data() as OperationRecord | undefined, id, lease)
+      return write(tx, ref, current)
+    })
+  }
+
+  private reference<T>(id: string, valid: (record: Partial<T>) => boolean): Promise<T> {
+    let cache = referenceCache.get(this.db)
+    if (!cache) {
+      cache = new Map()
+      referenceCache.set(this.db, cache)
+    }
+    const existing = cache.get(id)
+    if (existing && existing.expires > Date.now()) return existing.value as Promise<T>
+    const value = storage(async () => {
+      const snapshot = await this.db.collection('referenceData').doc(id).get()
+      const data = snapshot.data() as T | undefined
+      if (!data || !valid(data)) unseeded()
+      return data
+    })
+    cache.set(id, { expires: Date.now() + referenceTtl, value })
+    void value.catch(() => {
+      if (cache.get(id)?.value === value) cache.delete(id)
+    })
+    return value
+  }
+
+  private catalog() {
+    return this.reference<CatalogRecord>('catalog', (record) => Array.isArray(record.careerFields) && Array.isArray(record.jobPositions))
+  }
+
+  async careers() { return (await this.catalog()).careerFields }
+  async positions(id: string) { return (await this.catalog()).jobPositions.filter((position) => position.careerFieldId === id) }
+
+  async bank(config: InterviewConfig) {
+    const ids = config.careerFieldId ? ['bank-general', `bank-${config.careerFieldId}`] : ['bank-general']
+    const groups = await Promise.all(ids.map((id) => this.reference<{ questions: BankQuestion[] }>(id, (record) => Array.isArray(record.questions))))
+    return groups.flatMap(({ questions }) => questions)
+  }
+
+  async owns(id: string) {
+    return storage(async () => (await this.sessionRef(id).get()).exists)
+  }
+
+  async session(id: string): Promise<StoredDetail | null> {
+    const record = await storage(async () => (await this.sessionRef(id).get()).data() as SessionRecord | undefined)
+    if (!record) return null
+    const questions = record.questions.map((stored) => {
+      const question: Question & { parentQuestionId?: string | null } = { ...stored }
+      delete question.parentQuestionId
+      return question
+    })
+    return { session: record.session, questions, answers: record.answers, evaluation: record.evaluation, activeSince: record.activeSince }
+  }
+
+  async create(session: InterviewSession, lease: OperationLease) {
+    const ref = this.sessionRef(session.id)
+    await this.transaction(async (tx) => {
+      const [user, operation, saved] = await tx.getAll(this.user, this.operation(lease.key), ref)
+      activeUser(user.data())
+      this.assertLease(operation.data() as OperationRecord | undefined, session.id, lease, 'start')
+      if (saved.exists) return
+      const data: SessionRecord = { session: cleanSession(session), questions: [], answers: [], evaluation: null,
+        activeSince: session.startedAt, startKey: lease.key, aiRequestCount: 0, model: null }
+      tx.create(ref, data)
+    })
+  }
+
+  async update(session: InterviewSession, activeSince: string | null, lease: OperationLease) {
+    await this.mutateSession(session.id, lease, (tx, ref) => tx.update(ref, { session: cleanSession(session), activeSince }))
+  }
+
+  async saveQuestion(id: string, question: Question, previousId: string | null, lease: OperationLease) {
+    await this.mutateSession(id, lease, (tx, ref, { session, questions }) => {
+      if (questions.some((item) => item.number === question.number)) return
+      if (session.plannedCategories[question.number - 1] !== question.category || question.number !== questions.length + 1) {
+        throw new ApiError(409, 'question_changed', 'The current question changed. Reload your interview to continue.')
+      }
+      const parentQuestionId = previousId && question.isFollowUp && questions.some((item) => item.id === previousId) ? previousId : null
+      tx.update(ref, { questions: [...questions, { ...question, parentQuestionId }] })
+    })
+  }
+
+  async saveAnswer(id: string, answer: Answer, lease: OperationLease) {
+    await this.mutateSession(id, lease, (tx, ref, { session, questions, answers }) => {
+      if (answers.some((item) => item.questionId === answer.questionId)) return
+      if (session.status !== 'in-progress' || !questions.some((item) => item.id === answer.questionId && item.number === session.currentQuestionNumber)) {
+        throw new ApiError(409, 'question_changed', 'The current question changed. Reload your interview to continue.')
+      }
+      tx.update(ref, { answers: [...answers, answer] })
+    })
+  }
+
+  async saveEvaluation(id: string, evaluation: Evaluation, model: string | null, lease: OperationLease) {
+    await this.mutateSession(id, lease, (tx, ref) => tx.update(ref, { evaluation, model }))
+  }
+
+  async remove(id: string, lease: OperationLease) {
+    return this.transaction(async (tx) => {
+      const ref = this.sessionRef(id)
+      const operation = this.operation(lease.key)
+      const [user, lock, stored] = await tx.getAll(this.user, operation, ref)
+      activeUser(user.data())
+      const interview = stored.data() as SessionRecord | undefined
+      if (!interview) return false
+      this.assertLease(lock.data() as OperationRecord | undefined, id, lease)
+      const start = this.operation(interview.startKey)
+      const startState = await tx.get(start)
+      if (startState.exists) tx.update(start, { status: 'finished', token: null, expires: 0 })
+      tx.delete(operation)
+      tx.delete(ref)
+      return true
+    })
+  }
+
+  async readHistory(): Promise<HistoryEntry[]> {
+    return storage(async () => {
+      const entries: HistoryEntry[] = []
+      const size = 200
+      const base = this.user.collection('interviews').orderBy('session.startedAt', 'desc').select(...fields).limit(size)
+      let cursor: QueryDocumentSnapshot | undefined
+      for (;;) {
+        const { docs } = await (cursor ? base.startAfter(cursor) : base).get()
+        for (const doc of docs) {
+          const session = doc.get('session') as InterviewSession
+          const evaluation = (doc.get('evaluation') as EvaluationSummary | null | undefined) ?? null
+          entries.push({ item: { session, score: evaluation?.status === 'completed' ? evaluation.overallScore : null }, evaluation })
+        }
+        if (docs.length < size) return entries
+        cursor = docs.at(-1)
+      }
+    })
+  }
+
+  async reserveInterview(id: string, limit: number, lease: OperationLease) {
+    return this.transaction(async (tx) => {
+      const day = utcDay()
+      const reservation = this.document('aiInterviews', id)
+      const usage = this.document('dailyUsage', day)
+      const [user, lock, previous, used] = await tx.getAll(this.user, this.operation(lease.key), reservation, usage)
+      activeUser(user.data())
+      this.assertLease(lock.data() as OperationRecord | undefined, id, lease, 'start')
+      if (previous.exists) return true
+      const count = (used.get('interviews') as number | undefined) ?? 0
+      if (count >= limit) return false
+      tx.create(reservation, { day })
+      tx.set(usage, { interviews: count + 1 }, { merge: true })
+      return true
+    })
+  }
+
+  reserveAI(id: string, limits: { session: number; user: number; project: number }, lease: OperationLease): AIQuota {
+    return {
+      reserve: (key, type, model) => this.transaction(async (tx) => {
+        const day = utcDay()
+        const session = this.sessionRef(id)
+        const userUsage = this.document('dailyUsage', day)
+        const projectUsage = this.db.collection(projectUsageCollection).doc(day)
+        const request = this.document('aiRequests', keyHash(key))
+        const [user, lock, stored, used, project, previous] = await tx.getAll(this.user, this.operation(lease.key), session, userUsage, projectUsage, request)
+        activeUser(user.data())
+        this.assertLease(lock.data() as OperationRecord | undefined, id, lease)
+        if (!stored.exists) missingInterview()
+        if (previous.exists) return false
+        const sessionCount = stored.get('aiRequestCount') as number
+        const userCount = (used.get('requests') as number | undefined) ?? 0
+        const projectCount = (project.get('requests') as number | undefined) ?? 0
+        if (sessionCount >= limits.session || userCount >= limits.user || projectCount >= limits.project) return false
+        tx.update(session, { aiRequestCount: sessionCount + 1 })
+        tx.set(userUsage, { requests: userCount + 1 }, { merge: true })
+        tx.set(projectUsage, { requests: projectCount + 1 }, { merge: true })
+        tx.create(request, { sessionId: id, type, model, day, status: 'reserved', input: null, output: null })
+        return true
+      }),
+      finish: async (key, status, input, output) => {
+        try {
+          await this.transaction(async (tx) => {
+            const request = this.document('aiRequests', keyHash(key))
+            const [user, current] = await tx.getAll(this.user, request)
+            if (user.get('deleting') || current.get('status') !== 'reserved') return
+            tx.update(request, { status, input, output })
+          })
+        } catch {
+          console.error('PixelHire API: could not finalize an AI usage record')
+        }
+      },
+    }
+  }
+
+  async getUsage() {
+    const usage = await storage(async () => (await this.document('dailyUsage', utcDay()).get()).data() as Partial<UsageRecord> | undefined)
+    return { interviewsUsed: usage?.interviews ?? 0, requestsUsed: usage?.requests ?? 0 }
+  }
+
+  async rateLimit(bucket: string, limit: number, seconds: number) {
+    return this.transaction(async (tx) => {
+      const ref = this.document('rateLimits', bucket)
+      const [user, previous] = await tx.getAll(this.user, ref)
+      if (user.get('deleting') && bucket === 'account') return true
+      activeUser(user.data())
+      const current = previous.data() as { count: number; reset: number } | undefined
+      const now = Date.now()
+      const fresh = !current || current.reset <= now
+      const count = fresh ? 0 : current.count
+      if (count >= limit) return false
+      tx.set(ref, { count: count + 1, reset: fresh ? now + seconds * 1000 : current.reset })
+      return true
+    })
+  }
+
+  async claim(key: string, id: string | null, type: string, fingerprint: string): Promise<OperationClaim> {
+    return this.transaction(async (tx) => {
+      const ref = this.operation(key)
+      const [user, previous] = await tx.getAll(this.user, ref)
+      activeUser(user.data())
+      const current = previous.data() as OperationRecord | undefined
+      if (current && (current.fingerprint !== fingerprint || current.sessionId !== id || current.type !== type)) return { status: 'conflict' }
+      if (current?.status === 'finished') return { status: 'finished' }
+      const now = Date.now()
+      if (current?.status === 'claimed' && current.expires > now) return { status: 'busy' }
+      const token = randomUUID()
+      tx.set(ref, { status: 'claimed', sessionId: id, type, fingerprint, token, expires: now + leaseMs } satisfies OperationRecord)
+      return { status: 'claimed', lease: token }
+    })
+  }
+
+  async finish(key: string, lease: string, completed: boolean) {
+    await this.transaction(async (tx) => {
+      const ref = this.operation(key)
+      const [user, previous] = await tx.getAll(this.user, ref)
+      const current = previous.data() as OperationRecord | undefined
+      if (user.get('deleting') || current?.status !== 'claimed' || current.token !== lease) return
+      if (current.type === 'session_mutex') tx.delete(ref)
+      else tx.update(ref, { status: completed ? 'finished' : 'pending', token: null, expires: 0 })
+    })
+  }
+
+  async loadAccount(defaultName: string) {
+    const user = await storage(async () => (await this.user.get()).data() as UserRecord | undefined)
+    activeUser(user)
+    return {
+      profile: profileSchema.parse({ ...defaultProfile(defaultName), ...user?.profile }),
+      settings: settingsSchema.parse({ ...defaultSettings, ...user?.settings }),
+    }
+  }
+
+  async saveProfile(profile: Profile) {
+    await this.transaction(async (tx) => {
+      activeUser((await tx.get(this.user)).data())
+      tx.set(this.user, { profile }, { mergeFields: ['profile'] })
+    })
+    return profile
+  }
+
+  async saveSettings(settings: Settings) {
+    await this.transaction(async (tx) => {
+      activeUser((await tx.get(this.user)).data())
+      tx.set(this.user, { settings }, { mergeFields: ['settings'] })
+    })
+    return settings
+  }
+
+  async deleteAccount() {
+    await this.transaction(async (tx) => {
+      await tx.get(this.user)
+      tx.set(this.user, { deleting: true })
+    })
+    await storage(async () => {
+      for (const collection of childCollections) await this.db.recursiveDelete(this.user.collection(collection))
+    })
+  }
+}
