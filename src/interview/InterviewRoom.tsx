@@ -376,7 +376,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
         <div className="ph-room-heading">
           <Link to="/dashboard" className="ph-room-back" aria-label="Back to dashboard"><ArrowLeft size={18} /></Link>
           <div>
-            <div className="ph-room-brand">PixelHire <span>Interview studio</span></div>
+            <div className="ph-room-brand"><AudioLines size={16} aria-hidden="true" /><strong>PixelHire</strong><span>Interview studio</span></div>
             <h1>{detail?.session.jobPosition ?? 'Practice interview'}</h1>
             {detail && <p>{detail.session.careerField} <span aria-hidden="true">·</span> <span className="ph-capitalize">{detail.session.config.interviewType} interview</span></p>}
           </div>
@@ -400,9 +400,10 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           <div className="ph-stage-scene">
             <InterviewerAvatar character={interviewer} state={roomActivity[phase].avatar} speaking={speech.speaking}
               reducedMotion={detail?.session.config.devices.reducedMotion} className="ph-stage-portrait" />
+            <span className="ph-stage-frame" aria-hidden="true" />
             <span className="ph-stage-status" role="status"><i data-active={canAnswer || speech.speaking || undefined} />{status}</span>
             <span className="ph-stage-name">{name} <span>Virtual interviewer</span></span>
-            <div className="ph-self-view">
+            <div className="ph-self-view" data-camera={camera.stream ? 'on' : 'off'}>
               {camera.stream ? <CameraPreview stream={camera.stream} /> : <UserRound size={27} aria-hidden="true" />}
               <span>You {recognition.status === 'listening' ? <Mic size={13} /> : <MicOff size={13} />}</span>
             </div>

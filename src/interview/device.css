@@ -2,12 +2,12 @@
 .ph-device-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ph-device-button {
   display: inline-flex;
-  min-height: 42px;
+  min-height: 44px;
   align-items: center;
   gap: 7px;
   padding: 7px 10px;
-  border: 1px solid var(--border, #d8d2ea);
-  border-radius: 8px;
+  border: 1px solid var(--border, #b3bbac);
+  border-radius: 10px;
   background: var(--surface, transparent);
   color: inherit;
   font: inherit;
@@ -15,11 +15,11 @@
   cursor: pointer;
 }
 
-.ph-device-button[aria-pressed="true"], .ph-device-button:hover:not(:disabled) { border-color: #8880ef; }
+.ph-device-button[aria-pressed="true"], .ph-device-button:hover:not(:disabled) { border-color: var(--accent-text, #42623d); }
 .ph-device-button:disabled { opacity: .68; cursor: default; }
-.ph-device-button:focus-visible { outline: 2px solid #8778fc; outline-offset: 2px; }
+.ph-device-button:focus-visible { outline: 2px solid var(--accent-text, #42623d); outline-offset: 2px; }
 .ph-device-test p { margin-block: 8px; font-size: .86rem; }
 .ph-device-meter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 9px; font-size: .85rem; }
-.ph-device-meter progress { width: 95px; accent-color: #756cf0; }
+.ph-device-meter progress { width: 95px; accent-color: var(--accent-text, #42623d); }
 .ph-device-preview { width: min(220px, 100%); margin-top: 10px; }
 .ph-device-preview video { display: block; width: 100%; border-radius: 8px; transform: scaleX(-1); }

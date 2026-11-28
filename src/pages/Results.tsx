@@ -51,24 +51,24 @@ export default function Results() {
   const completion = Math.round(100 * answered / session.config.questionCount)
   const score = evaluation?.overallScore ?? null
 
-  return <article className="report"><PageHeading eyebrow="PRACTICE REPORT" title={session.jobPosition} actions={<Link className="button primary" to={active ? `/interview/${session.id}` : '/interview/setup'} state={active ? undefined : { config: session.config }}>{active ? 'Resume Interview' : 'Practice Again'}</Link>}>
+  return <article className="report workspace-stack workspace-report"><PageHeading title={session.jobPosition} actions={<Link className="button primary" to={active ? `/interview/${session.id}` : '/interview/setup'} state={active ? undefined : { config: session.config }}>{active ? 'Resume Interview' : 'Practice Again'}</Link>}>
     {session.careerField}{session.config.specialization ? ` · ${session.config.specialization}` : ''}</PageHeading>
     {error && !remove && <Problem error={error}/>}
     {report.notice && <div role="status" className="notice">{report.notice}</div>}
-    <section className="panel content-panel"><dl className="summary-grid">{Object.entries({
-      Status: title(session.status), Interviewer: title(session.config.interviewer), Interview: title(session.config.interviewType), Difficulty: title(session.config.difficulty),
-      Experience: title(session.config.experience), Date: formatDate(session.startedAt, timezone), Duration: duration(session.durationSeconds),
-    }).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></section>
     <section className="panel content-panel report-overview"><div className="score-wrap">
       <div className="score-ring" aria-label={score === null ? 'Score unavailable' : `${score} out of 100`}>
         <svg viewBox="0 0 108 108" aria-hidden="true"><circle cx="54" cy="54" r="48"/><circle cx="54" cy="54" r="48" pathLength="100" strokeDasharray={`${score ?? 0} 100`}/></svg><strong>{score === null ? '—' : score}<small>{score === null ? 'No score' : '/100'}</small></strong>
-      </div></div><div><div className="eyebrow"><CheckCircle2 size={16}/> PRACTICE OVERVIEW</div><h2>{score === null ? (active ? 'Interview in progress' : 'AI score unavailable') : classification(score)}</h2><p>{evaluation?.summary || 'Your submitted answers and skipped questions appear in the transcript.'}</p>
-      <div className="report-metrics"><span>{answered} answered</span><span>{skipped} skipped</span>{unanswered > 0 && <span>{unanswered} unanswered</span>}<span>{completion}% answered</span></div>
+      </div></div><div><h2>{score === null ? (active ? 'Interview in progress' : 'AI score unavailable') : classification(score)}</h2><p>{evaluation?.summary || 'Your submitted answers and skipped questions appear in the transcript.'}</p>
+      <div className="report-metrics"><span><CheckCircle2 size={15} aria-hidden="true"/>{answered} answered</span><span>{skipped} skipped</span>{unanswered > 0 && <span>{unanswered} unanswered</span>}<span>{completion}% answered</span></div>
       {!active && session.config.mode === 'ai' && answered > 0 && evaluation?.status !== 'completed' && <button type="button" className="button secondary" disabled={working} onClick={() => void mutate('POST')}><RotateCcw size={17}/>{working ? 'Evaluating…' : 'Retry Evaluation'}</button>}
     </div></section>
+    <section className="panel content-panel workspace-report-details" aria-label="Interview details"><dl className="summary-grid">{Object.entries({
+      Status: title(session.status), Interviewer: title(session.config.interviewer), Interview: title(session.config.interviewType), Difficulty: title(session.config.difficulty),
+      Experience: title(session.config.experience), Date: formatDate(session.startedAt, timezone), Duration: duration(session.durationSeconds),
+    }).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></section>
     {evaluation && <EvaluationSections evaluation={evaluation}/>}
     {evaluation?.status === 'completed' && evaluation.coverage.length > 0 && <NextPractice evaluation={evaluation} config={session.config}/>}
-    <section className="panel content-panel" id="transcript" ref={transcript}><div className="row-heading"><h2><ClipboardList size={20}/> Question-by-question review</h2></div>
+    <section className="panel content-panel workspace-transcript" id="transcript" ref={transcript}><div className="row-heading"><h2><ClipboardList size={20} aria-hidden="true"/> Question-by-question review</h2></div>
       {questions.length ? questions.map(question => {
         const answer = answers.find(item => item.questionId === question.id)
         const feedback = evaluation?.questionFeedback.find(item => item.questionId === question.id)

@@ -9,7 +9,7 @@ const names: Record<ScoreKey, string> = {
   completeness: 'Completeness',
 }
 const ticks = { fill: 'var(--text-muted)', fontSize: 12 }
-const tooltip = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--ink)' }
+const tooltip = { background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 12, color: 'var(--ink)', boxShadow: 'var(--shadow)' }
 const dates = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const shortDate = (date: unknown) => typeof date === 'string' ? dates.format(new Date(date)) : ''
 
@@ -23,7 +23,7 @@ export default function DashboardCharts({ trend }: { trend: Analytics['trend'] }
     return [{ name: names[key], score: Math.round(average * 10) / 10 }]
   })
 
-  return <div className="dashboard-panels">
+  return <div className="dashboard-panels workspace-panels">
     <section className="panel content-panel chart" aria-label="Interview score trend">
       <h2>Interview score trend</h2>
       {latest && <p className="muted">{recent.length === 1 ? 'First evaluated interview' : `Most recent ${recent.length} evaluated interviews`} · Latest score <strong>{latest.score}/100</strong></p>}

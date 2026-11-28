@@ -8,6 +8,7 @@ import { devicesFrom, loadProfile, loadSettings } from '../lib/preferences'
 import { DeviceTest } from '../interview/DeviceTest'
 import { useVoices } from '../interview/speech'
 import { PageHeading, Problem, Spinner, title, useQuery } from '../ui'
+import './workspace.css'
 
 type Draft = InterviewConfig
 const steps = [
@@ -108,11 +109,11 @@ export default function Setup() {
     finally { setWorking(false) }
   }
 
-  return <><PageHeading eyebrow="PRACTICE STUDIO" title="New interview">Build a practice session around the role you want.</PageHeading>
+  return <div className="workspace-stack workspace-setup"><PageHeading title="New interview">Build a practice session around the role you want.</PageHeading>
     {preview && <div className="notice demo-notice">Local demo · Use the question bank, try the interview controls, and review your transcript. Demo records reset when the server restarts.</div>}
     <ol className="stepper" aria-label="Setup steps">{steps.map(([Icon, name], index) => <li key={name}><button type="button" aria-current={index === step ? 'step' : undefined} className={index === step ? 'current' : index < step ? 'done' : ''} disabled={index > step || working} onClick={() => move(index)}><span>{index < step ? <Check size={17}/> : <Icon size={17}/>}</span>{name}</button></li>)}</ol>
-    <section className="panel wizard" aria-label={steps[step][2]}>
-      <div className="wizard-heading"><span>Step {step + 1} of {steps.length}</span><h2>{steps[step][2]}</h2></div>
+    <section className="panel wizard workspace-wizard" aria-label={steps[step][2]}>
+      <div className="wizard-heading"><h2>{steps[step][2]}</h2><span>Step {step + 1} of {steps.length}</span></div>
       {step === 0 && <div className="stack">
         <label>Search career fields<span className="search-field"><Search size={17}/><input value={fieldSearch} onChange={event => setFieldSearch(event.target.value)} placeholder="Try healthcare or engineering"/></span></label>
         {fields.loading && !fields.data ? <Spinner text="Loading careers…"/> : null}
@@ -124,14 +125,14 @@ export default function Setup() {
             setCustomField(false); setCustomPosition(false); setJobSearch(''); setError('')
             setDraft(value => ({ ...value, careerFieldId: field.id, jobPositionId: undefined, customCareer: undefined, customPosition: undefined, specialization: '', description: '' }))
           }}><span className="feature-icon"><Icon size={18}/></span><span><strong>{field.name}</strong><small>{field.description}</small></span></button>
-        })}<button type="button" className="select-card" aria-pressed={customField} onClick={() => {
+        })}<button type="button" className="select-card workspace-custom-card" aria-pressed={customField} onClick={() => {
           if (customField) return
           setCustomField(true); setCustomPosition(true); setError('')
           setDraft(value => ({ ...value, careerFieldId: undefined, jobPositionId: undefined, specialization: '', description: '' }))
         }}><span className="feature-icon"><Plus size={18}/></span><span><strong>Custom career</strong><small>Enter a field and position.</small></span></button></div>
         {customField && <label>Custom career field<input value={draft.customCareer ?? ''} maxLength={100} onChange={event => update('customCareer', event.target.value)}/></label>}
         {fieldId && !customField && <div className="form-grid">
-          <label>Search job positions<input value={jobSearch} onChange={event => setJobSearch(event.target.value)} placeholder="Filter positions"/></label>
+          <label>Search job positions<span className="search-field"><Search size={17} aria-hidden="true"/><input value={jobSearch} onChange={event => setJobSearch(event.target.value)} placeholder="Filter positions"/></span></label>
           <label>Job position<select disabled={positions.loading && !currentPositions.length} value={customPosition ? 'custom' : draft.jobPositionId ?? ''} onChange={event => {
             const custom = event.target.value === 'custom'
             const jobPositionId = custom ? undefined : event.target.value || undefined
@@ -144,7 +145,7 @@ export default function Setup() {
         {(selectedPosition || customField || customPosition) && <label>Specialization <small>Optional</small><input list="specializations" value={draft.specialization} maxLength={120} onChange={event => update('specialization', event.target.value)}/><datalist id="specializations">{selectedPosition?.suggestedSpecializations.map(value => <option key={value} value={value}/>)}</datalist></label>}
         {(customField || customPosition) && <label>Profession description <small>Optional</small><textarea value={draft.description} maxLength={600} onChange={event => update('description', event.target.value)}/></label>}
       </div>}
-      {step === 1 && <div className="form-grid">
+      {step === 1 && <div className="form-grid workspace-format">
         <Select label="Experience level" values={experienceLevels} value={draft.experience} change={value => update('experience', value)}/>
         <Select label="Interview type" values={interviewTypes} value={draft.interviewType} change={value => update('interviewType', value)}/>
         <Select label="Difficulty" values={difficulties} value={draft.difficulty} change={value => update('difficulty', value)}/>
@@ -162,7 +163,7 @@ export default function Setup() {
           <label>Interviewer voice<select value={draft.devices.voiceURI} onChange={event => update('devices', { ...draft.devices, voiceURI: event.target.value })}><option value="">Browser default</option>{voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}</select></label>
           <label>Speech rate<select value={draft.devices.rate} onChange={event => update('devices', { ...draft.devices, rate: Number(event.target.value) })}>{[.75, 1, 1.25, 1.5].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
         </div>
-        <div className="form-grid">{([['voice', 'Voice playback'], ['subtitles', 'Subtitles'], ['microphone', 'Prefer answering by microphone'], ['camera', 'Start with a camera preview'], ['autoSubmit', 'Submit after sustained silence'], ['reducedMotion', 'Reduce animations']] as const).map(([key, label]) => <label className="checkbox-line" key={key}><input type="checkbox" checked={draft.devices[key]} onChange={event => update('devices', { ...draft.devices, [key]: event.target.checked })}/>{label}</label>)}</div>
+        <div className="form-grid workspace-device-toggles">{([['voice', 'Voice playback'], ['subtitles', 'Subtitles'], ['microphone', 'Prefer answering by microphone'], ['camera', 'Start with a camera preview'], ['autoSubmit', 'Submit after sustained silence'], ['reducedMotion', 'Reduce animations']] as const).map(([key, label]) => <label className="checkbox-line" key={key}><input type="checkbox" checked={draft.devices[key]} onChange={event => update('devices', { ...draft.devices, [key]: event.target.checked })}/>{label}</label>)}</div>
         <p className="muted">Browser speech recognition may process audio through the browser vendor. You can always type or edit your answers.</p>
       </div>}
       {step === 4 && <div className="stack">
@@ -179,7 +180,7 @@ export default function Setup() {
       <div className="wizard-footer">{step > 0 ? <button type="button" className="button secondary" disabled={working} onClick={() => move(step - 1)}><ChevronLeft size={17}/> Back</button> : <Link to="/dashboard" className="button secondary">Cancel</Link>}
         {step < 4 ? <button type="button" className="button primary" onClick={() => move(step + 1)}>Continue</button> : <button type="button" className="button primary" disabled={working} onClick={() => void start()}><Sparkles size={16}/>{working ? 'Starting…' : 'Start Interview'}</button>}
       </div>
-    </section></>
+    </section></div>
 }
 
 export function Select<T extends string>({ label, values, value, change }: { label: string; values: readonly T[]; value: T; change: (value: T) => void }) {

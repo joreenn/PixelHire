@@ -1,5 +1,5 @@
-import { Component, lazy, Suspense, useState, type ReactNode } from 'react'
-import { BarChart3, CircleUserRound, Clock3, LayoutDashboard, LogOut, Menu, Plus, Settings2, X } from 'lucide-react'
+import { Component, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { BarChart3, ChevronRight, CircleUserRound, Clock3, LayoutDashboard, LogOut, Menu, Plus, Settings2, X } from 'lucide-react'
 import { signOut as firebaseSignOut } from 'firebase/auth'
 import { Link, NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { Landing, Legal, NotFound } from './pages/Public'
@@ -41,6 +41,22 @@ function AppLayout() {
   const [open, setOpen] = useState(false)
   const [error, setError] = useState('')
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const navButton = useRef<HTMLButtonElement>(null)
+  const sidebar = useRef<HTMLElement>(null)
+  const currentPage = navigation.find(([, , href]) => href === pathname)?.[1] ?? (pathname === '/interview/setup' ? 'New interview' : 'Interview results')
+
+  useEffect(() => {
+    if (!open) return
+    sidebar.current?.querySelector<HTMLElement>('.sidebar-start')?.focus()
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      navButton.current?.focus()
+    }
+    document.addEventListener('keydown', closeOnEscape)
+    return () => document.removeEventListener('keydown', closeOnEscape)
+  }, [open])
 
   async function signOut() {
     try {
@@ -53,13 +69,18 @@ function AppLayout() {
   }
 
   return <div className="app-frame"><a href="#main-content" className="skip-link">Skip to content</a>
-    <aside className={open ? 'app-sidebar open' : 'app-sidebar'}>
+    <aside ref={sidebar} id="workspace-sidebar" className={open ? 'app-sidebar open' : 'app-sidebar'} onBlur={event => {
+      const target = event.relatedTarget
+      if (open && target && !event.currentTarget.contains(target) && target !== navButton.current) setOpen(false)
+    }}>
       <Brand/>
       <Link className="button primary sidebar-start" to="/interview/setup" onClick={() => setOpen(false)}><Plus size={18}/> New interview</Link>
-      <nav aria-label="Workspace">{navigation.map(([Icon, label, href]) => <NavLink key={href} to={href} onClick={() => setOpen(false)}><Icon size={19}/>{label}</NavLink>)}</nav>
+      <nav aria-label="Workspace">{navigation.map(([Icon, label, href]) => <NavLink key={href} to={href} onClick={() => setOpen(false)}><Icon size={19} aria-hidden="true"/>{label}</NavLink>)}</nav>
       <div className="sidebar-bottom"><span className="initial" aria-hidden="true">{preview ? 'D' : name.charAt(0).toUpperCase()}</span><span>{preview ? 'Local demo' : name}</span><button type="button" className="icon-button" aria-label="Sign out" onClick={() => void signOut()}><LogOut size={17}/></button></div>
     </aside>
-    <div className="app-main"><div className="app-bar"><button type="button" className="icon-button sidebar-toggle" aria-label={open ? 'Close sidebar' : 'Open sidebar'} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? <X size={21}/> : <Menu size={21}/>}</button><span>PixelHire workspace</span><ThemeToggle/></div>
+    {open && <div className="sidebar-scrim" aria-hidden="true" onClick={() => setOpen(false)}/>}
+    <div className="app-main"><div className="app-bar"><button ref={navButton} type="button" className="icon-button sidebar-toggle" aria-label={open ? 'Close sidebar' : 'Open sidebar'} aria-expanded={open} aria-controls="workspace-sidebar" onClick={() => setOpen(!open)}>{open ? <X size={21}/> : <Menu size={21}/>}</button>
+      <nav className="workspace-location" aria-label="Current location">{pathname === '/dashboard' ? <span>Practice studio</span> : <Link to="/dashboard">Practice studio</Link>}<ChevronRight size={14} aria-hidden="true"/><span aria-current="page">{currentPage}</span></nav><ThemeToggle/></div>
       <main className="app-content" id="main-content">{error && <Problem error={error}/>}<Outlet/></main>
     </div>
   </div>

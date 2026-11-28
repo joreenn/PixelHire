@@ -3,7 +3,7 @@ import {
   applyActionCode, confirmPasswordReset, createUserWithEmailAndPassword, reload, sendEmailVerification, sendPasswordResetEmail,
   signInWithEmailAndPassword, signOut, updateProfile, verifyPasswordResetCode,
 } from 'firebase/auth'
-import { Eye, EyeOff } from 'lucide-react'
+import { AudioLines, Eye, EyeOff } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Brand, Problem, Spinner, ThemeToggle } from '../ui'
 import { emailActionSettings, firebaseAuth, firebaseErrorCode, firebaseErrorMessage } from '../lib/firebase'
@@ -216,5 +216,13 @@ export function EmailAction() {
 }
 
 function AuthFrame({ children }: { children: ReactNode }) {
-  return <main className="auth-page"><div className="wrap auth-nav"><Brand/><ThemeToggle/></div><div className="auth-card panel">{children}</div></main>
+  return <main className="auth-page"><div className="wrap auth-nav"><Brand/><ThemeToggle/></div>
+    <div className="wrap auth-layout">
+      <div className="auth-card panel">{children}</div>
+      <div className="auth-studio" aria-hidden="true">
+        <div className="auth-studio-caption"><AudioLines size={22}/><span>PixelHire</span></div>
+        <img src="/avatars/alex/idle.png" alt="" width={128} height={112}/>
+      </div>
+    </div>
+  </main>
 }

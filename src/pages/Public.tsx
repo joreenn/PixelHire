@@ -1,9 +1,10 @@
 import { motion, useReducedMotion } from 'framer-motion'
-import { Activity, AudioLines, BookOpen, BriefcaseBusiness, CodeXml, GraduationCap, HeartPulse, Hotel, Menu, Mic, MicOff, MessageSquareText, ScanFace, Sparkles, VideoOff, X, ChartNoAxesCombined, BadgeCheck } from 'lucide-react'
-import { useState } from 'react'
+import { Activity, ArrowDown, ArrowRight, ArrowUpRight, AudioLines, BriefcaseBusiness, CodeXml, GraduationCap, HeartPulse, Hotel, Menu, Mic, MessageSquareText, ScanFace, Sparkles, X, ChartNoAxesCombined } from 'lucide-react'
+import { useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Brand, ThemeToggle } from '../ui'
 import { useSession } from '../lib/session'
+import './public.css'
 
 const features = [
   [Mic, 'Practice out loud', 'Use your voice to answer, or type when you need a quieter session.'],
@@ -23,14 +24,23 @@ const careerTiles = [
   [Hotel, 'Hospitality', 'Travel, tourism & service', 'hospitality'],
 ] as const
 
+const interviewers = {
+  sarah: { name: 'Sarah', attire: 'dark blazer', question: 'What drew you to this role?' },
+  alex: { name: 'Alex', attire: 'navy blazer', question: 'Tell me about a challenge you solved.' },
+}
+
 export function PublicNav() {
   const [expanded, setExpanded] = useState(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
   const { session, preview, demo, setPreview } = useSession()
   const active = session || preview
-  return <header className="public-header"><div className="wrap nav-inner"><Brand/>
-    <button className="icon-button mobile-menu" type="button" aria-label={expanded ? 'Close menu' : 'Open menu'} aria-expanded={expanded} aria-controls="primary-nav" onClick={() => setExpanded(!expanded)}>{expanded ? <X/> : <Menu/>}</button>
+  return <header className="public-header" onKeyDown={event => {
+    if (expanded && event.key === 'Escape') { setExpanded(false); menuButton.current?.focus() }
+  }}><div className="wrap nav-inner"><Brand/>
+    <button ref={menuButton} className="icon-button mobile-menu" type="button" aria-label={expanded ? 'Close menu' : 'Open menu'} aria-expanded={expanded} aria-controls="primary-nav" onClick={() => setExpanded(!expanded)}>{expanded ? <X/> : <Menu/>}</button>
     <nav id="primary-nav" aria-label="Main navigation" className={expanded ? 'public-nav open' : 'public-nav'}>
       <a href="/#home" onClick={() => setExpanded(false)}>Home</a><a href="/#features" onClick={() => setExpanded(false)}>Features</a><a href="/#how-it-works" onClick={() => setExpanded(false)}>How It Works</a><a href="/#careers" onClick={() => setExpanded(false)}>Careers</a>{!active && <Link className="mobile-sign-in" to="/login">Sign In</Link>}
+      <Link className="mobile-cta" to={active ? '/dashboard' : demo ? '/interview/setup' : '/register'} onClick={() => { setExpanded(false); if (demo && !active) setPreview(true) }}>{active ? 'Dashboard' : 'Get Started'}</Link>
     </nav>
     <div className="nav-actions"><ThemeToggle/>{active ? <Link className="button primary nav-cta" to="/dashboard">Dashboard</Link> : <><Link className="sign-in" to="/login">Sign In</Link><Link className="button primary nav-cta" to={demo ? '/interview/setup' : '/register'} onClick={() => demo && setPreview(true)}>Get Started</Link></>}</div>
   </div></header>
@@ -39,33 +49,38 @@ export function PublicNav() {
 export function Landing() {
   const { demo, setPreview, session, preview } = useSession()
   const reduced = useReducedMotion()
+  const [interviewer, selectInterviewer] = useState<keyof typeof interviewers>('sarah')
   const start = session || preview || demo ? '/interview/setup' : '/register'
+  const selected = interviewers[interviewer]
+  const startDemo = () => { if (demo) setPreview(true) }
   return <><PublicNav/><main id="home">
-    <section className="hero"><div className="wrap hero-grid">
-      <motion.div className="hero-copy" initial={reduced ? false : { opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: .45 }}>
-        <div className="eyebrow hero-kicker"><Sparkles size={15}/> AI INTERVIEW PRACTICE</div>
-        <h1>Your next interview <em>starts here.</em></h1>
-        <p>Practice realistic job interviews with a virtual interviewer that adapts to your career, experience, and goals.</p>
-        <div className="hero-actions"><Link className="button primary large" to={start} onClick={() => demo && setPreview(true)}>Start Practicing</Link><a className="button secondary large" href="#how-it-works">How It Works</a></div>
-        <div className="hero-note"><BadgeCheck size={17}/> Practice Today. Get Hired Tomorrow.</div>
+    <section className="landing-hero"><div className="wrap landing-hero-grid">
+      <motion.div className="landing-copy" initial={reduced ? false : { y: 8 }} animate={{ y: 0 }} transition={{ duration: .38, ease: 'easeOut' }}>
+        <div className="landing-kicker"><span aria-hidden="true"/> Interview practice studio</div>
+        <h1>Your next<br className="hero-break"/> interview <em>starts here.</em></h1>
+        <p>Practice interview questions for your field with a pixel-art interviewer. Speak or type your answers and get feedback for the role you want.</p>
+        <div className="landing-hero-actions"><Link className="button primary large" to={start} onClick={startDemo}>Start Practicing <ArrowRight size={17} aria-hidden="true"/></Link><a className="landing-text-link" href="#how-it-works">How It Works <ArrowDown size={16} aria-hidden="true"/></a></div>
       </motion.div>
-      <div className="hero-art">
-        <div className="preview-window">
-          <div className="preview-header"><span><i/><i/><i/></span><span><span className="preview-online"/> Practice interview</span><VideoOff size={14}/></div>
-          <div className="preview-stage">
-            <div className="preview-main-person"><img src="/avatars/sarah/idle.png" alt="Sarah, a pixel-art interviewer in a dark blazer"/><span>Sarah</span></div>
-            <div className="preview-guest"><img src="/avatars/alex/idle.png" alt="Alex, a pixel-art interviewer in a navy blazer"/><span>Alex</span></div>
-            <div className="preview-caption"><AudioLines size={16}/><span>What drew you to this role?</span></div>
+      <div className="landing-preview">
+        <div className="landing-preview-top"><span><ScanFace size={17} aria-hidden="true"/> Studio preview</span><span><span className="landing-preview-dot" aria-hidden="true"/> Sample question</span></div>
+        <div className="landing-preview-stage">
+          <motion.img key={interviewer} src={`/avatars/${interviewer}/idle.png`} alt={`${selected.name}, a pixel-art interviewer in a ${selected.attire}`} width={128} height={112} initial={reduced ? false : { opacity: .4 }} animate={{ opacity: 1 }} transition={{ duration: .24 }}/>
+          <div className="landing-frame-marks" aria-hidden="true"><i/><i/><i/><i/></div>
+          <div className="landing-question" aria-live="polite"><AudioLines size={20} aria-hidden="true"/><span>{selected.question}</span></div>
+        </div>
+        <div className="landing-preview-footer">
+          <span>Meet your interviewer</span>
+          <div className="landing-interviewers" role="group" aria-label="Preview interviewer">
+            {Object.entries(interviewers).map(([key, { name }]) => <button key={key} type="button" aria-pressed={interviewer === key} onClick={() => selectInterviewer(key as keyof typeof interviewers)}><img src={`/avatars/${key}/idle.png`} alt="" width={128} height={112}/>{name}</button>)}
           </div>
-          <div className="preview-controls" aria-hidden="true"><span><Mic size={15}/></span><span><VideoOff size={15}/></span><span><MessageSquareText size={15}/></span><span className="preview-end"><MicOff size={15}/></span></div>
         </div>
       </div>
     </div></section>
-    <section id="careers" className="career-band"><div className="wrap"><div className="career-intro"><h2>Find practice for your field.</h2><p>Choose a supported career or enter your own.</p></div><div className="career-tiles">
-      {careerTiles.map(([Icon, label, description, color]) => <a key={label} href={session || preview || demo ? '/interview/setup' : '/register'} onClick={event => { if (demo && !event.defaultPrevented) setPreview(true) }}><span className={`tile-icon ${color}`}><Icon size={20}/></span><span><strong>{label}</strong><small>{description}</small></span></a>)}
+    <section id="careers" className="landing-careers"><div className="wrap"><div className="landing-section-title"><h2>Find practice for your field.</h2><p>Choose a career or enter your own.</p></div><div className="landing-career-grid">
+      {careerTiles.map(([Icon, label, description, color]) => <Link key={label} to={start} onClick={startDemo}><span className={`landing-career-icon ${color}`}><Icon size={21} aria-hidden="true"/></span><span><strong>{label}</strong><small>{description}</small></span><ArrowUpRight className="career-link-arrow" size={15} aria-hidden="true"/></Link>)}
     </div></div></section>
-    <section id="features" className="wrap landing-section"><div className="section-heading"><span className="eyebrow">THE PRACTICE ROOM</span><h2>Prepare for the conversation.</h2></div><div className="feature-grid">{features.map(([Icon, label, description]) => <article key={label}><span className="feature-icon"><Icon size={22}/></span><h3>{label}</h3><p>{description}</p></article>)}</div></section>
-    <section id="how-it-works" className="steps-section"><div className="wrap landing-section"><div className="section-heading"><span className="eyebrow"><BookOpen size={15}/> HOW IT WORKS</span><h2>From your first answer to your next practice.</h2></div><ol className="landing-steps">{['Choose your career', 'Customize your interview', 'Answer out loud or in writing', 'Review your feedback', 'Practice again'].map(step => <li key={step}>{step}</li>)}</ol><Link to={start} onClick={() => demo && setPreview(true)} className="button primary large">Start Practicing</Link></div></section>
+    <section id="features" className="wrap landing-features"><div className="landing-section-title"><h2>Prepare for the conversation.</h2></div><div className="landing-features-grid">{features.map(([Icon, label, description]) => <article key={label}><span className="feature-icon"><Icon size={22} aria-hidden="true"/></span><h3>{label}</h3><p>{description}</p></article>)}</div></section>
+    <section id="how-it-works" className="landing-process"><div className="wrap landing-process-grid"><div><span className="landing-kicker"><span aria-hidden="true"/> How it works</span><h2>One interview.<br/>A better next answer.</h2><Link to={start} onClick={startDemo} className="button primary large">Start Practicing <ArrowRight size={17} aria-hidden="true"/></Link></div><ol>{['Choose your career', 'Customize your interview', 'Answer out loud or in writing', 'Review your feedback', 'Practice again'].map(step => <li key={step}>{step}</li>)}</ol></div></section>
   </main><PublicFooter/></>
 }
 
