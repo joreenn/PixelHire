@@ -4,7 +4,7 @@ import type { CharacterState } from './InterviewerAvatar'
 export const transitions = {
   IDLE: ['INITIALIZING'],
   INITIALIZING: ['PRELOADING_ASSETS', 'COMPLETED', 'ERROR'],
-  PRELOADING_ASSETS: ['GREETING', 'ASKING_QUESTION', 'LISTENING', 'PAUSED', 'COMPLETING', 'ERROR'],
+  PRELOADING_ASSETS: ['GREETING', 'ASKING_QUESTION', 'LISTENING', 'PAUSED', 'COMPLETING', 'COMPLETED', 'ERROR'],
   GREETING: ['ASKING_QUESTION', 'LISTENING', 'PAUSED', 'COMPLETING', 'ERROR'],
   GENERATING_QUESTION: ['ASKING_QUESTION', 'LISTENING', 'COMPLETING', 'ERROR'],
   ASKING_QUESTION: ['ASKING_QUESTION', 'LISTENING', 'PAUSED', 'COMPLETING', 'ERROR'],
@@ -25,9 +25,8 @@ export function canTransition(from: RoomPhase, to: RoomPhase) {
 
 export function currentQuestion(detail: InterviewDetail | undefined) {
   if (!detail) return undefined
-  const answered = new Set(detail.answers.map((answer) => answer.questionId))
-  return detail.questions.find((question) => question.number === detail.session.currentQuestionNumber && !answered.has(question.id)) ??
-    detail.questions.find((question) => !answered.has(question.id))
+  const question = detail.questions.find((item) => item.number === detail.session.currentQuestionNumber)
+  return question && !detail.answers.some((answer) => answer.questionId === question.id) ? question : undefined
 }
 
 export function formatClock(seconds: number) {

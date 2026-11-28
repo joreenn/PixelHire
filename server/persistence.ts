@@ -27,6 +27,7 @@ export interface InterviewRepository {
   session(id: string): Promise<StoredDetail | null>
   create(session: InterviewSession, lease: OperationLease): Promise<void>
   update(session: InterviewSession, activeSince: string | null, lease: OperationLease): Promise<void>
+  /** Save the new question and advance the current question number in the same write. */
   saveQuestion(id: string, question: Question, previousId: string | null, lease: OperationLease): Promise<void>
   saveAnswer(id: string, answer: Answer, lease: OperationLease): Promise<void>
   saveEvaluation(id: string, evaluation: Evaluation, model: string | null, lease: OperationLease): Promise<void>

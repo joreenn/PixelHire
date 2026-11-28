@@ -67,8 +67,7 @@ export class Interviews {
       const question = ai || fallbackQuestion(detail, await this.repo.bank(session.config), next)
       const parent = [...answers].reverse().find((answer) => !answer.skipped)?.questionId || null
       await this.repo.saveQuestion(session.id, question, parent, lease)
-    }
-    if (next !== session.currentQuestionNumber) {
+    } else if (next !== session.currentQuestionNumber) {
       await this.repo.update({ ...session, currentQuestionNumber: next }, detail.activeSince, lease)
     }
   }
@@ -145,7 +144,8 @@ export class Interviews {
         return this.detail(id)
       }
       if (record.session.status !== 'in-progress') throw new ApiError(409, 'interview_inactive', 'Resume the interview before submitting an answer.')
-      const current = record.questions.find((question) => question.number === record.session.currentQuestionNumber)
+      // Older records can have saved the next question before its number was updated.
+      const current = record.questions.find((question) => question.number === record.answers.length + 1)
       if (current?.id !== input.questionId) throw new ApiError(409, 'question_changed', 'The current question changed. Reload your interview to continue.')
       await this.repo.saveAnswer(id, {
         id: randomUUID(), questionId: input.questionId, text: input.text, method: input.method,

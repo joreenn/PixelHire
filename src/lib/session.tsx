@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { onIdTokenChanged } from 'firebase/auth'
-import { api } from './api'
+import { api, setRequestAccount } from './api'
 import { firebaseAuth } from './firebase'
 
 type Theme = 'system' | 'light' | 'dark'
@@ -13,8 +13,10 @@ const SessionContext = createContext<{
 }>({ session: null, loading: true, demo: false, aiAvailable: false, name: '', preview: false, setPreview: () => {}, theme: 'system', setTheme: () => {} })
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<Session | null>(null)
-  const [authLoading, setAuthLoading] = useState(Boolean(firebaseAuth))
+  const [authentication, setAuthentication] = useState<{ session: Session | null; loading: boolean }>({
+    session: null, loading: Boolean(firebaseAuth),
+  })
+  const session = authentication.session?.user.id === firebaseAuth?.currentUser?.uid ? authentication.session : null
   const [health, setHealth] = useState<Health | null>(null)
   const [preview, updatePreview] = useState(() => sessionStorage.getItem('pixelhire.preview') === 'true')
   const [theme, updateTheme] = useState<Theme>(() => {
@@ -31,20 +33,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    if (!firebaseAuth) return
+    const auth = firebaseAuth
+    if (!auth) return
     let revision = 0
-    const unsubscribe = onIdTokenChanged(firebaseAuth, user => {
+    let observedUser: string | null = null
+    const unsubscribe = onIdTokenChanged(auth, user => {
       const observed = ++revision
       if (!user) {
-        setSession(null)
-        setAuthLoading(false)
+        observedUser = null
+        setRequestAccount(null)
+        setAuthentication({ session: null, loading: false })
         return
       }
+      if (observedUser !== user.uid) {
+        observedUser = user.uid
+        setRequestAccount(null)
+        setAuthentication({ session: null, loading: true })
+      }
       const identity = { id: user.uid, email: user.email ?? undefined, name: user.displayName ?? undefined }
-      function accept(emailVerified: boolean) {
-        if (observed !== revision) return
-        setSession({ user: { ...identity, emailVerified } })
-        setAuthLoading(false)
+      const accept = (emailVerified: boolean) => {
+        if (observed !== revision || auth.currentUser !== user) return
+        setRequestAccount(emailVerified ? user.uid : null)
+        setAuthentication({ session: { user: { ...identity, emailVerified } }, loading: false })
       }
       if (!user.emailVerified) accept(false)
       else {
@@ -52,7 +62,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         void user.getIdTokenResult().then(result => accept(result.claims.email_verified === true)).catch(() => accept(false))
       }
     })
-    return () => { revision++; unsubscribe() }
+    return () => { revision++; unsubscribe(); setRequestAccount(null) }
   }, [])
 
   useEffect(() => {
@@ -66,7 +76,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [theme])
 
   return <SessionContext.Provider value={{
-    session, loading: authLoading || !health, demo: Boolean(health?.demo), aiAvailable: Boolean(health?.aiAvailable),
+    session, loading: authentication.loading || Boolean(authentication.session && !session) || !health,
+    demo: Boolean(health?.demo), aiAvailable: Boolean(health?.aiAvailable),
     preview: Boolean(health?.demo && preview),
     name: session?.user.name || session?.user.email?.split('@')[0] || 'there',
     setPreview: (value) => { sessionStorage.setItem('pixelhire.preview', String(value)); updatePreview(value) },

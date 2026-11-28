@@ -14,13 +14,14 @@ describe('Interview room state', () => {
     expect(canTransition('COMPLETED', 'LISTENING')).toBe(false)
   })
 
-  it('does not reopen a persisted answer if an in-flight transition is interrupted', () => {
+  it('waits for the server to advance an interrupted question pointer', () => {
     const detail = {
       session: { currentQuestionNumber: 1 },
       questions: [{ id: 'first', number: 1 }, { id: 'second', number: 2 }],
       answers: [{ questionId: 'first' }],
     } as InterviewDetail
-    expect(currentQuestion(detail)?.id).toBe('second')
+    expect(currentQuestion(detail)).toBeUndefined()
+    expect(currentQuestion({ ...detail, session: { ...detail.session, currentQuestionNumber: 2 } })?.id).toBe('second')
   })
 
   it('formats elapsed time with a stable display at the hour boundary', () => {

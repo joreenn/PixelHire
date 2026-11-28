@@ -196,15 +196,19 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           return
         }
         move('PRELOADING_ASSETS')
-        setDetail(record)
-        setBaseDuration(record.session.durationSeconds)
         const nextRecord = record.session.status === 'in-progress' && !currentQuestion(record) && record.answers.length < record.session.config.questionCount
           ? api<InterviewDetail>(`${endpoint}/resume`, { method: 'POST', idempotencyKey: crypto.randomUUID(), signal: controller.signal })
           : Promise.resolve(record)
         const [loaded] = await Promise.all([nextRecord, preloadAvatar(record.session.config.interviewer)])
         if (controller.signal.aborted) return
         record = loaded
+        if (!['in-progress', 'paused'].includes(record.session.status)) {
+          move('COMPLETED')
+          navigate(results, { replace: true })
+          return
+        }
         setDetail(record)
+        setBaseDuration(record.session.durationSeconds)
         const next = currentQuestion(record)
         if (record.session.status === 'paused') { move('PAUSED'); return }
         if (initialCamera && record.session.config.devices.camera && !cameraWasRequested.current) {

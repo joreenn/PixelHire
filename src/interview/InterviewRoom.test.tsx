@@ -189,3 +189,73 @@ it('honors fresh camera opt-in without requesting devices on a recreated history
   fresh.unmount()
   expect(stopTrack).toHaveBeenCalledOnce()
 })
+
+it('reconciles a saved next question before reopening an interrupted session', async () => {
+  const record = report()
+  const nextQuestion = { ...record.questions[0], id: 'question-2', number: 2, text: 'Which site records would you review first?' }
+  const interrupted = {
+    ...record,
+    questions: [...record.questions, nextQuestion],
+    answers: [{ id: 'answer-1', questionId: 'question-1', text: 'A bridge project.', method: 'text', durationSeconds: 1, wordCount: 3, skipped: false }],
+  } satisfies InterviewDetail
+  const repaired = { ...interrupted, session: { ...interrupted.session, currentQuestionNumber: 2 } }
+  let finishRepair!: (value: InterviewDetail) => void
+  vi.mocked(api)
+    .mockResolvedValueOnce(interrupted)
+    .mockReturnValueOnce(new Promise<InterviewDetail>(resolve => { finishRepair = resolve }))
+    .mockResolvedValueOnce({
+      ...repaired,
+      session: { ...repaired.session, currentQuestionNumber: 3 },
+      questions: [...repaired.questions, { ...nextQuestion, id: 'question-3', number: 3, text: 'How would you document the issue?' }],
+      answers: [...repaired.answers, { ...interrupted.answers[0], id: 'answer-2', questionId: 'question-2', text: 'The inspection reports.' }],
+    })
+  renderRoom()
+
+  await waitFor(() => expect(api).toHaveBeenNthCalledWith(2, `${endpoint}/resume`, expect.objectContaining({ method: 'POST' })))
+  expect(screen.queryByText(nextQuestion.text)).not.toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Answer transcript' })).toHaveAttribute('readonly')
+
+  await act(async () => { finishRepair(repaired) })
+  expect(await screen.findByText(nextQuestion.text)).toBeVisible()
+  expect(screen.queryByText(record.questions[0].text)).not.toBeInTheDocument()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Answer transcript' }), { target: { value: 'The inspection reports.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+  await waitFor(() => expect(api).toHaveBeenNthCalledWith(3, `${endpoint}/answer`, expect.objectContaining({
+    body: expect.objectContaining({ questionId: 'question-2', text: 'The inspection reports.' }),
+  })))
+  expect(await screen.findByText('How would you document the issue?')).toBeVisible()
+})
+
+it('aborts the pending room operation and releases both streams when unmounted', async () => {
+  mockAudio()
+  const stopCamera = vi.fn()
+  const stopMic = vi.fn()
+  getUserMedia.mockImplementation(async constraints => ({
+    active: true,
+    getTracks: () => [{ stop: constraints.video ? stopCamera : stopMic, addEventListener: vi.fn() }],
+  }) as unknown as MediaStream)
+  let lateResponse!: (value: InterviewDetail) => void
+  const record = report({ microphone: true })
+  vi.mocked(api)
+    .mockResolvedValueOnce(record)
+    .mockReturnValueOnce(new Promise<InterviewDetail>(resolve => { lateResponse = resolve }))
+  const room = renderRoom()
+  fireEvent.click(await screen.findByRole('button', { name: 'Start microphone' }))
+  await waitFor(() => expect(Recognition.active).toBeDefined())
+  fireEvent.click(screen.getByRole('button', { name: 'Enable camera' }))
+  expect(await screen.findByLabelText('Your local camera preview')).toBeVisible()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Answer transcript' }), { target: { value: 'An answer saved just before switching accounts.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(2))
+  const signal = vi.mocked(api).mock.calls[1][1]?.signal
+  expect(signal?.aborted).toBe(false)
+
+  room.unmount()
+  expect(signal?.aborted).toBe(true)
+  expect(stopCamera).toHaveBeenCalledOnce()
+  expect(stopMic).toHaveBeenCalledOnce()
+  expect(Recognition.active).toBeUndefined()
+  await act(async () => { lateResponse(record) })
+  expect(Recognition.active).toBeUndefined()
+  expect(api).toHaveBeenCalledTimes(2)
+})

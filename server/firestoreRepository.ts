@@ -185,17 +185,18 @@ export class FirestoreRepository implements InterviewRepository {
         throw new ApiError(409, 'question_changed', 'The current question changed. Reload your interview to continue.')
       }
       const parentQuestionId = previousId && question.isFollowUp && questions.some((item) => item.id === previousId) ? previousId : null
-      tx.update(ref, { questions: [...questions, { ...question, parentQuestionId }] })
+      tx.update(ref, { questions: [...questions, { ...question, parentQuestionId }], 'session.currentQuestionNumber': question.number })
     })
   }
 
   async saveAnswer(id: string, answer: Answer, lease: OperationLease) {
     await this.mutateSession(id, lease, (tx, ref, { session, questions, answers }) => {
       if (answers.some((item) => item.questionId === answer.questionId)) return
-      if (session.status !== 'in-progress' || !questions.some((item) => item.id === answer.questionId && item.number === session.currentQuestionNumber)) {
+      const currentQuestionNumber = answers.length + 1
+      if (session.status !== 'in-progress' || !questions.some((item) => item.id === answer.questionId && item.number === currentQuestionNumber)) {
         throw new ApiError(409, 'question_changed', 'The current question changed. Reload your interview to continue.')
       }
-      tx.update(ref, { answers: [...answers, answer] })
+      tx.update(ref, { answers: [...answers, answer], 'session.currentQuestionNumber': currentQuestionNumber })
     })
   }
 

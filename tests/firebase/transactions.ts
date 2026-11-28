@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Firestore } from 'firebase-admin/firestore'
-import { interviewConfigSchema, type InterviewSession } from '../../shared/contracts.ts'
+import { interviewConfigSchema, type InterviewSession, type Question } from '../../shared/contracts.ts'
 import { FirestoreRepository } from '../../server/firestoreRepository.ts'
 import { ApiError } from '../../server/http.ts'
 import type { OperationLease } from '../../server/persistence.ts'
@@ -52,6 +52,20 @@ export async function verifyFirestoreTransactions(db: Firestore) {
     assert.equal(await second.owns(starts[0].id), false)
     const lockA = await claim(first, `session:${starts[0].id}`, starts[0].id, 'session_mutex')
     const lockC = await claim(second, `session:${starts[2].id}`, starts[2].id, 'session_mutex')
+    const opening: Question = {
+      id: randomUUID(), number: 1, text: 'What drew you to this role?', category: starts[0].plannedCategories[0],
+      competency: null, difficulty: 'intermediate', acknowledgment: null, isFollowUp: false, source: 'bank',
+    }
+    const next: Question = { ...opening, id: randomUUID(), number: 2, text: 'How would you document the condition of an item?', category: starts[0].plannedCategories[1] }
+    await first.saveQuestion(starts[0].id, opening, null, lockA)
+    await first.saveAnswer(starts[0].id, {
+      id: randomUUID(), questionId: opening.id, text: 'I enjoy collections work.', method: 'text', durationSeconds: 1, wordCount: 4, skipped: false,
+    }, lockA)
+    await first.saveQuestion(starts[0].id, next, opening.id, lockA)
+    const advanced = await first.session(starts[0].id)
+    assert.equal(advanced?.questions[1].id, next.id)
+    assert.equal(advanced?.session.currentQuestionNumber, 2, 'Question creation must persist the current question number in the same transaction')
+
     const projectLimit = (Number(originalProject.get('requests')) || 0) + 1
     const limits = { session: 1, user: 1, project: projectLimit }
     const quotaA = first.reserveAI(starts[0].id, limits, lockA)

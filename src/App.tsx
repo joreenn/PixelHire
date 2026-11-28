@@ -28,7 +28,7 @@ function RequireAuth() {
   const { session, preview, loading } = useSession()
   if (loading && !session) return <Spinner/>
   if (!session?.user.emailVerified && !preview) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }}/>
-  return <Outlet/>
+  return <Outlet key={preview ? 'demo' : `account:${session?.user.id}`}/>
 }
 
 function RoomRoute() {

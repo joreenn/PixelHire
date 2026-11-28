@@ -31,12 +31,17 @@ export class DemoRepository implements InterviewRepository {
 
   async saveQuestion(id: string, question: Question) {
     const record = sessions.get(id)
-    if (record && !record.questions.some((item) => item.number === question.number)) record.questions.push(structuredClone(question))
+    if (!record || record.questions.some((item) => item.number === question.number)) return
+    record.questions.push(structuredClone(question))
+    record.session.currentQuestionNumber = question.number
   }
 
   async saveAnswer(id: string, answer: Answer) {
     const record = sessions.get(id)
-    if (record && !record.answers.some((item) => item.questionId === answer.questionId)) record.answers.push(structuredClone(answer))
+    if (!record || record.answers.some((item) => item.questionId === answer.questionId)) return
+    const currentQuestionNumber = record.answers.length + 1
+    record.answers.push(structuredClone(answer))
+    record.session.currentQuestionNumber = currentQuestionNumber
   }
 
   async saveEvaluation(id: string, evaluation: Evaluation) {

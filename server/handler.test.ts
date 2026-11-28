@@ -230,6 +230,29 @@ describe('PixelHire HTTP API', () => {
     expect(resumed.answers.map((answer) => answer.questionId)).toEqual([questionId])
   })
 
+  it.each(['resume', 'answer'] as const)('recovers a legacy saved next question with a stale pointer on %s', async (action) => {
+    const started = await start()
+    const path = `interviews/${started.session.id}`
+    const firstId = started.questions[0].id
+    const next = await (await api(`${path}/answer`, 'POST', { questionId: firstId, text: 'I documented the result.', method: 'text' })).json() as InterviewDetail
+    const secondId = next.questions[1].id
+    expect(next.session.currentQuestionNumber).toBe(2)
+    // Emulate a record written before question insertion and pointer advancement were atomic.
+    await new DemoRepository().update({ ...next.session, currentQuestionNumber: 1 }, next.session.startedAt)
+    const stale = await (await api(path)).json() as InterviewDetail
+    expect(stale.session.currentQuestionNumber).toBe(1)
+    expect(stale.questions[1].id).toBe(secondId)
+
+    const response = await api(`${path}/${action}`, 'POST', action === 'answer'
+      ? { questionId: secondId, method: 'text', text: 'I shared the findings during the handoff.' } : {})
+    expect(response.status).toBe(200)
+    const recovered = await response.json() as InterviewDetail
+    expect(recovered.questions[1].id).toBe(secondId)
+    expect(recovered.session.currentQuestionNumber).toBe(action === 'answer' ? 3 : 2)
+    expect(recovered.answers.map((answer) => answer.questionId)).toEqual(action === 'answer' ? [firstId, secondId] : [firstId])
+    expect(await (await api(path)).json()).toMatchObject({ session: { currentQuestionNumber: recovered.session.currentQuestionNumber } })
+  })
+
   it('rejects an AI interview when the durable quota denies the reservation', async () => {
     vi.stubEnv('GEMINI_API_KEY', 'test-only')
     vi.stubEnv('GEMINI_MODEL', 'test-model')
