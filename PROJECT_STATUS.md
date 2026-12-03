@@ -37,7 +37,7 @@ The local demo entry explains that practice is available without an account. The
 | --- | --- |
 | `npm run lint` | Passed |
 | `npm run typecheck` | Passed. The production build also ran the TypeScript compiler. |
-| `npm test` | 106 passed across 11 files. Includes Firebase API and configuration tests, Gemini mocks, evaluation availability, account isolation, career data, room state, and browser media mocks. |
+| `npm test` | 127 passed across 14 files, including answer recovery, browser media mocks, speech timing, basic report repair, date filtering, read throttling, and setup preferences. |
 | `npm run test:e2e` | Five passed in Chromium against the real local demo API. Covered landing, keyboard focus, dark theme, protected routes, profile and settings, career search, a full custom-role interview, healthcare pause/resume and refresh, transcript review, skip and early-end counts, filtering and deletion. Tested desktop, 820 px tablet, and 390 px mobile room widths. |
 | `npm run check:seed` | Passed. 16 predefined career fields, 122 positions, and 2,707 distinct question-bank entries. |
 | `npm run build` | Passed. Vite wrote the optimized client build to `dist/`. |
@@ -72,4 +72,4 @@ The workspace started empty. The implementation added the following source group
 3. Use the automated provider tests to check question and evaluation logic with fictional answers. The current app uses the question bank for live practice.
 4. Verify actual device behavior, replace the Alex and Sarah placeholders if approved frames are available, then follow the Vercel deployment and HTTPS verification steps. The repository contains original motion frames and approximate speaking animation. Browser speech quality and supported voices vary.
 
-Question-bank reports preserve the distinction between questions explicitly skipped and questions left unanswered when a session ends early. The server excludes explicit pauses from duration. Leaving the session active includes time spent away. History responses paginate, while analytics aggregates matching owned records on demand.
+Question-bank reports are saved with session completion and can be rebuilt for older sessions that lack a summary. Reports preserve the distinction between skipped and unanswered questions. Speaking pace uses measured speech from unedited answers. History uses database pagination for chronological pages and labels interview start dates. Analytics uses completion dates for finished interviews and discloses when large result sets are capped.

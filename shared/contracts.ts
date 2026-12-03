@@ -56,6 +56,7 @@ export const answerSchema = z.object({
   text: z.string().trim().min(1).max(5000),
   method: z.enum(['text', 'voice', 'mixed']),
   durationSeconds: z.number().int().min(0).max(7200).default(0),
+  speechDurationSeconds: z.number().positive().max(7200).optional(),
 })
 
 export type Category = typeof categories[number]
@@ -115,6 +116,7 @@ export interface Answer {
   text: string
   method: AnswerInput['method'] | 'skipped'
   durationSeconds: number
+  speechDurationSeconds?: number
   wordCount: number
   skipped: boolean
 }
@@ -169,6 +171,8 @@ export interface HistoryItem {
 }
 
 export interface HistoryPage {
+  nextCursor?: string
+  coverage?: { scanned: number }
   items: HistoryItem[]
   total: number
   page: number
@@ -176,6 +180,7 @@ export interface HistoryPage {
 }
 
 export interface Analytics {
+  coverage?: { scanned: number }
   total: number
   completed: number
   averageScore: number | null

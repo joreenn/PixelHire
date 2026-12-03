@@ -30,7 +30,7 @@ function detail(): InterviewDetail {
       id: 'question-1', number: 1, text: 'What would you review before releasing a result?', category: 'technical',
       competency, difficulty: 'intermediate', acknowledgment: null, isFollowUp: false, source: 'gemini',
     }],
-    answers: [{ id: 'answer-1', questionId: 'question-1', text: answer, method: 'voice', durationSeconds: 30, wordCount: countWords(answer), skipped: false }],
+    answers: [{ id: 'answer-1', questionId: 'question-1', text: answer, method: 'voice', durationSeconds: 65, speechDurationSeconds: 30, wordCount: countWords(answer), skipped: false }],
     evaluation: null,
   }
 }
@@ -117,6 +117,14 @@ describe('career-aware generation', () => {
 })
 
 describe('validated interview evaluation', () => {
+  it('reports pace only for unedited voice answers with enough measured speech', () => {
+    const answer = detail().answers[0]
+    expect(speechStatistics([{ ...answer, speechDurationSeconds: undefined }], 5).estimatedWpm).toBeNull()
+    expect(speechStatistics([{ ...answer, speechDurationSeconds: 10 }], 5).estimatedWpm).toBeNull()
+    expect(speechStatistics([
+      answer, { ...answer, speechDurationSeconds: undefined }, { ...answer, method: 'mixed' },
+    ], 5)).toMatchObject({ answerSeconds: 195, estimatedWpm: answer.wordCount * 2 })
+  })
   it.each([['session-limit', 'all of its AI evaluation attempts'], ['daily-limit', 'daily AI limit']] as const)('distinguishes %s from provider errors', async (status, message) => {
     const generate = vi.fn()
     const quota: AIQuota = { ...mockQuota(), reserve: vi.fn().mockResolvedValue({ status, ...(status === 'daily-limit' && { resetsAt: '2026-12-04T00:00:00.000Z' }) }) }
@@ -154,7 +162,7 @@ describe('validated interview evaluation', () => {
     const voice = { ...original, text, wordCount: countWords(text) }
     const mixed = { ...voice, method: 'mixed' as const, durationSeconds: 1 }
     const typed = { ...voice, method: 'text' as const }
-    const noTime = { ...voice, durationSeconds: 0 }
+    const noTime = { ...voice, speechDurationSeconds: undefined }
     expect(speechStatistics([voice, mixed, typed, noTime], 5)).toMatchObject({ estimatedFillers: 2, estimatedWpm: voice.wordCount * 2 })
     expect(speechStatistics([{ ...voice, text: 'A clean transcript' }], 5).estimatedFillers).toBe(0)
     expect(speechStatistics([mixed, typed, noTime], 5)).not.toHaveProperty('estimatedFillers')

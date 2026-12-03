@@ -83,6 +83,8 @@ try {
   const positions = await read<JobPosition[]>(await api(`/careers/${field.id}/positions`, first.token))
   const position = positions.find(entry => entry.name === 'Medical Technologist')
   assert.ok(position)
+  const limits = db.collection(`users/${first.uid}/rateLimits`)
+  assert.equal((await limits.get()).empty, true, 'Authenticated GETs should not write Firestore rate counters')
 
   const updates = {
     ...account.profile, full_name: 'Updated Owner',
@@ -90,6 +92,7 @@ try {
   }
   const saved = await read<Profile>(await api('/account/profile', first.token, 'PATCH', updates))
   assert.equal(saved.full_name, 'Updated Owner')
+  assert.equal((await limits.doc('write').get()).get('count'), 1, 'Authenticated writes should retain durable rate limits')
   const prefs = await read<Settings>(await api('/account/settings', first.token, 'PATCH', {
     ...account.settings, preferred_interviewer: 'sarah',
   }))
@@ -124,6 +127,9 @@ try {
   const report = await read<InterviewDetail>(await api(`${path}/complete`, first.token, 'POST', { early: true }))
   assert.equal(report.evaluation?.statistics.answered, 1)
   assert.equal(report.evaluation?.overallScore, null)
+  const savedReport = await db.doc(`users/${first.uid}/interviews/${id}`).get()
+  assert.equal(savedReport.get('session.status'), 'incomplete')
+  assert.equal(savedReport.get('evaluation.statistics.answered'), 1)
   assert.equal((await read<HistoryPage>(await api('/interviews', first.token))).total, 1)
 
   assert.equal((await api('/account', first.token, 'DELETE', { confirmation: 'DELETE' })).status, 200)

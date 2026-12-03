@@ -1,10 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { DocumentReference, DocumentSnapshot, Firestore, QueryDocumentSnapshot, Transaction } from 'firebase-admin/firestore'
+import { FieldPath, type DocumentReference, type DocumentSnapshot, type Firestore, type QueryDocumentSnapshot, type Transaction } from 'firebase-admin/firestore'
 import { defaultProfile, defaultSettings, profileSchema, settingsSchema, type Profile, type Settings } from '../shared/account.ts'
 import type { Answer, BankQuestion, CareerField, Evaluation, InterviewConfig, InterviewSession, JobPosition, Question } from '../shared/contracts.ts'
 import type { AIQuota, AIQuotaDecision, AIQuotaLimits, Purpose } from './gemini.ts'
 import { ApiError } from './http.ts'
-import type { EvaluationSummary, HistoryEntry, InterviewRepository, OperationClaim, OperationLease, StoredDetail } from './persistence.ts'
+import {
+  compareHistory, encodeHistoryCursor, historyOffsetLimit, historyTimestamp, type EvaluationSummary,
+  type HistoryEntry, type HistoryPageOptions, type HistoryReadWindow, type InterviewRepository, type OperationClaim,
+  type OperationLease, type StoredDetail,
+} from './persistence.ts'
 
 const leaseMs = 150_000
 const projectUsageCollection = 'projectDailyUsage'
@@ -39,6 +43,7 @@ type SessionRecord = {
 
 const fields = ['session', 'evaluation.status', 'evaluation.overallScore', 'evaluation.categoryScores',
   'evaluation.professionalCompetencies', 'evaluation.recommendedStudyTopics', 'evaluation.improvementAreas']
+const historyPageFields = ['session', 'evaluation.status', 'evaluation.overallScore']
 const utcDay = () => new Date().toISOString().slice(0, 10)
 const keyHash = (key: string) => createHash('sha256').update(key).digest('hex')
 const quotaCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
@@ -59,6 +64,12 @@ function quotaDecision(
 function cleanSession(session: InterviewSession): InterviewSession {
   const { config } = session
   return { ...session, config: Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined)) as InterviewConfig }
+}
+
+function historyEntry(doc: QueryDocumentSnapshot): HistoryEntry {
+  const session = doc.get('session') as InterviewSession
+  const evaluation = (doc.get('evaluation') as EvaluationSummary | null | undefined) ?? null
+  return { item: { session, score: evaluation?.status === 'completed' ? evaluation.overallScore : null }, evaluation }
 }
 
 function activeUser(user?: UserRecord) {
@@ -190,8 +201,10 @@ export class FirestoreRepository implements InterviewRepository {
     })
   }
 
-  async update(session: InterviewSession, activeSince: string | null, lease: OperationLease) {
-    await this.mutateSession(session.id, lease, (tx, ref) => tx.update(ref, { session: cleanSession(session), activeSince }))
+  async update(session: InterviewSession, activeSince: string | null, lease: OperationLease, evaluation?: Evaluation) {
+    await this.mutateSession(session.id, lease, (tx, ref) => tx.update(ref, {
+      session: cleanSession(session), activeSince, ...(evaluation ? { evaluation, model: null } : {}),
+    }))
   }
 
   async saveQuestion(id: string, question: Question, previousId: string | null, lease: OperationLease) {
@@ -238,22 +251,57 @@ export class FirestoreRepository implements InterviewRepository {
     })
   }
 
-  async readHistory(): Promise<HistoryEntry[]> {
+  async readHistoryPage({ page, pageSize, sort, cursor }: HistoryPageOptions) {
     return storage(async () => {
-      const entries: HistoryEntry[] = []
-      const size = 200
-      const base = this.user.collection('interviews').orderBy('session.startedAt', 'desc').select(...fields).limit(size)
-      let cursor: QueryDocumentSnapshot | undefined
-      for (;;) {
-        const { docs } = await (cursor ? base.startAfter(cursor) : base).get()
-        for (const doc of docs) {
-          const session = doc.get('session') as InterviewSession
-          const evaluation = (doc.get('evaluation') as EvaluationSummary | null | undefined) ?? null
-          entries.push({ item: { session, score: evaluation?.status === 'completed' ? evaluation.overallScore : null }, evaluation })
+      const interviews = this.user.collection('interviews')
+      const direction = sort === 'oldest' ? 'asc' : 'desc'
+      const query = interviews.orderBy('session.startedAt', direction).orderBy(FieldPath.documentId(), direction)
+        .select(...historyPageFields).limit(pageSize + 1)
+      const offset = (page - 1) * pageSize
+      return this.db.runTransaction(async (tx) => {
+        if (!cursor && offset > historyOffsetLimit) {
+          const { count } = (await tx.get(interviews.count())).data()
+          if (offset >= count) return { items: [], total: count, page, pageSize }
+          throw new ApiError(400, 'history_cursor_required', 'Use the previous page’s continuation to open this part of interview history.')
         }
-        if (docs.length < size) return entries
-        cursor = docs.at(-1)
+        const paged = cursor ? query.startAfter(cursor.startedAt, cursor.id) : offset ? query.offset(offset) : query
+        const [count, snapshot] = await Promise.all([tx.get(interviews.count()), tx.get(paged)])
+        const items = snapshot.docs.slice(0, pageSize).map((doc) => historyEntry(doc).item)
+        const last = items.at(-1)?.session
+        const nextCursor = snapshot.size > pageSize && last
+          ? encodeHistoryCursor({ startedAt: last.startedAt, id: last.id }, sort) : undefined
+        return { items, total: count.data().count, page, pageSize, nextCursor }
+      }, { readOnly: true })
+    })
+  }
+
+  async readHistory(limit: number, window?: HistoryReadWindow) {
+    return storage(async () => {
+      const interviews = this.user.collection('interviews')
+      const createQuery = (field: 'session.startedAt' | 'session.completedAt') => {
+        let query = interviews.orderBy(field, 'desc')
+        if (window?.from) query = query.where(field, '>=', window.from)
+        if (window?.before) query = query.where(field, '<', window.before)
+        return query.select(...fields).limit(limit + 1)
       }
+      const started = createQuery('session.startedAt')
+      const snapshots = window?.basis === 'completion' && (window.from || window.before)
+        ? await Promise.all([started.get(), createQuery('session.completedAt').get()])
+        : [await started.get()]
+      const entries = new Map<string, HistoryEntry>()
+      const basis = window?.basis ?? 'startedAt'
+      for (const { docs } of snapshots) {
+        for (const doc of docs) {
+          if (entries.has(doc.id)) continue
+          const entry = historyEntry(doc)
+          const date = historyTimestamp(entry.item, basis)
+          if ((!window?.from || date >= window.from) && (!window?.before || date < window.before)) {
+            entries.set(doc.id, entry)
+          }
+        }
+      }
+      const newest = [...entries.values()].sort((a, b) => compareHistory(a.item, b.item, basis))
+      return { entries: newest.slice(0, limit), truncated: newest.length > limit || snapshots.some(({ size }) => size > limit) }
     })
   }
 
@@ -340,6 +388,10 @@ export class FirestoreRepository implements InterviewRepository {
   async getUsage() {
     const usage = await storage(async () => (await this.document('dailyUsage', utcDay()).get()).data() as Partial<UsageRecord> | undefined)
     return { interviewsUsed: usage?.interviews ?? 0, requestsUsed: usage?.requests ?? 0 }
+  }
+
+  async assertActive() {
+    activeUser(await storage(async () => (await this.user.get()).data() as UserRecord | undefined))
   }
 
   async rateLimit(bucket: string, limit: number, seconds: number) {

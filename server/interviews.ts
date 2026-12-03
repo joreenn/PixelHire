@@ -5,11 +5,18 @@ import { generateEvaluation, generateQuestion, hasEvaluationEvidence } from './g
 import { ApiError } from './http.ts'
 import type { InterviewRepository, OperationLease, StoredDetail } from './persistence.ts'
 import { fallbackQuestion, planQuestions } from './questions.ts'
-import { countWords } from './scoring.ts'
+import { basicEvaluation, countWords, speechStatistics } from './scoring.ts'
 
 const now = () => new Date().toISOString()
 const open = (session: InterviewSession) => session.status === 'in-progress' || session.status === 'paused'
 const hash = (input: string) => createHash('sha256').update(input).digest('hex')
+
+function missingBasicReport(detail: InterviewDetail) {
+  const { session, evaluation } = detail
+  if (session.config.mode === 'basic' && !open(session) && session.status !== 'abandoned' && !evaluation) {
+    return basicEvaluation(detail, 'unavailable', 'Basic practice includes a transcript and practice statistics.')
+  }
+}
 
 function stableId(input: string) {
   const bytes = hash(input)
@@ -50,6 +57,9 @@ export class Interviews {
       detail.notice = 'The question bank uses general practice questions for custom positions.'
     }
     detail.session.durationSeconds += elapsed(activeSince)
+    detail.evaluation = detail.evaluation
+      ? { ...detail.evaluation, statistics: speechStatistics(detail.answers, config.questionCount) }
+      : missingBasicReport(detail) ?? null
     const evaluationAvailability = await this.evaluationAvailability(detail)
     if (evaluationAvailability) detail.evaluationAvailability = evaluationAvailability
     return detail
@@ -164,9 +174,12 @@ export class Interviews {
       // Older records can have saved the next question before its number was updated.
       const current = record.questions.find((question) => question.number === record.answers.length + 1)
       if (current?.id !== input.questionId) throw new ApiError(409, 'question_changed', 'The current question changed. Reload your interview to continue.')
+      const speechDurationSeconds = input.method === 'voice' && input.speechDurationSeconds !== undefined && input.speechDurationSeconds <= input.durationSeconds
+        ? input.speechDurationSeconds : undefined
       await this.repo.saveAnswer(id, {
         id: randomUUID(), questionId: input.questionId, text: input.text, method: input.method,
         durationSeconds: input.durationSeconds, wordCount: countWords(input.text), skipped: input.method === 'skipped',
+        ...(speechDurationSeconds === undefined ? {} : { speechDurationSeconds }),
       }, lease)
       record = await this.stored(id)
       await this.prepare(record, lease)
@@ -205,10 +218,11 @@ export class Interviews {
         if (retry || (!early && detail.answers.length < detail.session.config.questionCount)) {
           throw new ApiError(409, 'interview_not_finished', 'Answer or skip the remaining questions, or end the interview early.')
         }
-        await this.repo.update({
+        const session: InterviewSession = {
           ...detail.session, status: early ? 'incomplete' : 'completed-without-evaluation', completedAt: now(),
           durationSeconds: detail.session.durationSeconds + elapsed(detail.activeSince),
-        }, null, lease)
+        }
+        await this.repo.update(session, null, lease, missingBasicReport({ ...detail, session }))
         detail = await this.stored(id)
       }
       if (detail.session.status === 'abandoned') throw new ApiError(409, 'interview_inactive', 'This interview is no longer active.')

@@ -111,6 +111,8 @@ interface RecognitionInstance {
   interimResults: boolean
   continuous: boolean
   onstart: (() => void) | null
+  onspeechstart: (() => void) | null
+  onspeechend: (() => void) | null
   onresult: ((event: RecognitionEvent) => void) | null
   onerror: ((event: { error: string }) => void) | null
   onend: (() => void) | null
@@ -150,12 +152,15 @@ const recognitionErrors: Record<string, string> = {
 }
 
 type RecognitionStatus = 'idle' | 'starting' | 'listening'
+type SpeechSegment = { started: number; ended?: number; hasTranscript: boolean }
 
-export function useSpeechRecognition(onFinal: (text: string) => void) {
+export function useSpeechRecognition(onFinal: (text: string) => void, onFailure?: () => void) {
   const [status, setStatus] = useState<RecognitionStatus>('idle')
   const [interim, setInterim] = useState('')
   const [error, setError] = useState<string>()
-  const callback = useRef(onFinal)
+  const callbacks = useRef({ onFinal, onFailure })
+  const measurement = useRef({ milliseconds: 0, reliable: true })
+  const segment = useRef<SpeechSegment | null>(null)
   const active = useRef<RecognitionInstance | null>(null)
   const wanted = useRef(false)
   const mounted = useRef(true)
@@ -164,11 +169,34 @@ export function useSpeechRecognition(onFinal: (text: string) => void) {
   const recognitionWindow = typeof window === 'undefined' ? undefined : window as RecognitionWindow
   const SpeechRecognition = recognitionWindow?.SpeechRecognition ?? recognitionWindow?.webkitSpeechRecognition
 
-  useEffect(() => { callback.current = onFinal }, [onFinal])
+  useEffect(() => { callbacks.current = { onFinal, onFailure } }, [onFinal, onFailure])
+
+  const finishSegment = useCallback(() => {
+    const sample = segment.current
+    if (!sample) return
+    if (sample.ended === undefined || !sample.hasTranscript) measurement.current.reliable = false
+    else measurement.current.milliseconds += sample.ended - sample.started
+    segment.current = null
+  }, [])
+
+  const resetTiming = useCallback(() => {
+    segment.current = null
+    measurement.current = { milliseconds: 0, reliable: true }
+  }, [])
+
+  const speechDuration = useCallback(() => {
+    const recorded = measurement.current
+    const sample = segment.current
+    if (!recorded.reliable || (sample && (sample.ended === undefined || !sample.hasTranscript))) return undefined
+    const pending = sample?.hasTranscript && sample.ended !== undefined ? sample.ended - sample.started : 0
+    const seconds = Math.floor((recorded.milliseconds + pending) / 1_000)
+    return seconds > 0 ? Math.min(7_200, seconds) : undefined
+  }, [])
 
   const stop = useCallback((): Promise<void> => {
     wanted.current = false
     window.clearTimeout(startTimer.current)
+    finishSegment()
     if (mounted.current) {
       setStatus('idle')
       setInterim('')
@@ -179,19 +207,19 @@ export function useSpeechRecognition(onFinal: (text: string) => void) {
     const finished = new Promise<void>((resolve) => {
       const finish = () => {
         window.clearTimeout(timeout)
-        instance.onstart = instance.onresult = instance.onerror = instance.onend = null
+        instance.onstart = instance.onspeechstart = instance.onspeechend = instance.onresult = instance.onerror = instance.onend = null
         if (active.current === instance) active.current = null
         resolve()
       }
       const timeout = window.setTimeout(finish, 500)
       instance.onend = finish
-      instance.onresult = instance.onerror = instance.onstart = null
+      instance.onresult = instance.onerror = instance.onstart = instance.onspeechstart = instance.onspeechend = null
       try { instance.abort() } catch { finish() }
     })
     stopping.current = finished
     void finished.then(() => { if (stopping.current === finished) stopping.current = null })
     return finished
-  }, [])
+  }, [finishSegment])
 
   useEffect(() => {
     mounted.current = true
@@ -202,15 +230,26 @@ export function useSpeechRecognition(onFinal: (text: string) => void) {
   }, [stop])
 
   const start = useCallback((language: string) => {
-    if (!SpeechRecognition || wanted.current || active.current) return
+    if (!SpeechRecognition || wanted.current || (active.current && !stopping.current)) return
     wanted.current = true
     setError(undefined)
     let rapidEnds = 0
     let selectedLanguage = language
 
+    const fail = (message: string) => {
+      measurement.current.reliable = false
+      void stop()
+      setError(message)
+      callbacks.current.onFailure?.()
+    }
+
     function open() {
-      if (!wanted.current || !mounted.current || !SpeechRecognition) return
-      const instance = new SpeechRecognition()
+      if (!wanted.current || !mounted.current || !SpeechRecognition || active.current) return
+      let instance: RecognitionInstance
+      try { instance = new SpeechRecognition() } catch {
+        fail('Speech recognition could not start. Check your microphone or type your answer.')
+        return
+      }
       const seen = new Set<number>()
       const opened = Date.now()
       instance.lang = selectedLanguage
@@ -219,11 +258,21 @@ export function useSpeechRecognition(onFinal: (text: string) => void) {
       active.current = instance
       setStatus('starting')
       instance.onstart = () => { if (wanted.current) setStatus('listening') }
+      instance.onspeechstart = () => {
+        finishSegment()
+        segment.current = { started: performance.now(), hasTranscript: false }
+      }
+      instance.onspeechend = () => {
+        if (segment.current && segment.current.ended === undefined) segment.current.ended = performance.now()
+        else measurement.current.reliable = false
+      }
       instance.onresult = (event) => {
         if (!wanted.current || active.current !== instance) return
         const result = collectRecognition(event, seen)
         if (result.final) {
-          callback.current(result.final)
+          if (segment.current) segment.current.hasTranscript = true
+          else measurement.current.reliable = false
+          callbacks.current.onFinal(result.final)
           setError(undefined)
         }
         setInterim(result.interim)
@@ -235,32 +284,28 @@ export function useSpeechRecognition(onFinal: (text: string) => void) {
           setError('This browser will retry recognition with English (US).')
           return
         }
-        setError(recognitionErrors[event.error] ?? 'Speech recognition stopped. Restart the microphone or type your answer.')
-        if (event.error !== 'no-speech') wanted.current = false
+        if (event.error === 'no-speech') setError(recognitionErrors[event.error])
+        else fail(recognitionErrors[event.error] ?? 'Speech recognition stopped. Restart the microphone or type your answer.')
       }
       instance.onend = () => {
         if (active.current !== instance) return
-        instance.onstart = instance.onresult = instance.onerror = instance.onend = null
+        instance.onstart = instance.onspeechstart = instance.onspeechend = instance.onresult = instance.onerror = instance.onend = null
         active.current = null
+        finishSegment()
         setStatus('idle')
         setInterim('')
         if (!wanted.current || !mounted.current) return
         rapidEnds = Date.now() - opened < 2_000 ? rapidEnds + 1 : 0
         if (rapidEnds < 3) startTimer.current = window.setTimeout(open, 400)
-        else {
-          wanted.current = false
-          setError('Speech recognition stopped repeatedly. Restart the microphone or type your answer.')
-        }
+        else fail('Speech recognition stopped repeatedly. Restart the microphone or type your answer.')
       }
       try { instance.start() } catch {
-        wanted.current = false
-        active.current = null
-        setStatus('idle')
-        setError('Speech recognition could not start. Check your microphone or type your answer.')
+        fail('Speech recognition could not start. Check your microphone or type your answer.')
       }
     }
-    open()
-  }, [SpeechRecognition])
+    if (stopping.current) void stopping.current.then(open)
+    else open()
+  }, [SpeechRecognition, finishSegment, stop])
 
-  return { supported: Boolean(SpeechRecognition), status, interim, error, start, stop }
+  return { supported: Boolean(SpeechRecognition), status, interim, error, start, stop, speechDuration, resetTiming }
 }

@@ -2,7 +2,7 @@ import { signOut } from 'firebase/auth'
 import { firebaseAuth, firebaseErrorCode, firebaseErrorMessage } from './firebase'
 
 export class ApiError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(message: string, public readonly status: number, public readonly code?: string) {
     super(message)
     this.name = 'ApiError'
   }
@@ -68,7 +68,9 @@ export async function api<T>(path: string, options: {
     if (auth && user && response.status === 401 && payload?.error?.code === 'invalid_session') {
       await signOut(auth).catch(() => undefined)
     }
-    throw new ApiError(payload?.error?.message || payload?.message || 'That request could not be completed. Try again.', response.status)
+    const code = payload?.error?.code
+    throw new ApiError(payload?.error?.message || payload?.message || 'That request could not be completed. Try again.',
+      response.status, typeof code === 'string' ? code : undefined)
   }
   if (payload === null) throw new ApiError('PixelHire returned an unreadable response. Try again.', 502)
   return (payload?.data ?? payload) as T

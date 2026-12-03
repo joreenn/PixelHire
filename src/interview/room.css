@@ -350,6 +350,9 @@
 .ph-audio-meter i { width: 3px; border-radius: 3px; background: #748771; }
 .ph-audio-meter[data-active] i { background: #345a35; }
 .ph-interim { margin: 7px 0 0; color: #3b6039; font-size: .9rem; overflow-wrap: anywhere; }
+.ph-recovered-draft { margin-top: 10px; color: var(--room-paper-muted); font-size: .84rem; }
+.ph-recovered-draft summary { width: fit-content; }
+.ph-recovered-draft p { margin: 4px 0 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .ph-device-help { margin: 10px 0 0; color: var(--room-paper-muted); font-size: .82rem; line-height: 1.45; }
 .ph-start-mic {
   align-self: flex-start;

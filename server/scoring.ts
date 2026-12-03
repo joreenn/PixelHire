@@ -24,9 +24,13 @@ export function countWords(text: string) {
 
 export function speechStatistics(answers: Answer[], total: number): Evaluation['statistics'] {
   const submitted = answers.filter((answer) => !answer.skipped)
-  const voice = submitted.filter((answer) => answer.method === 'voice' && answer.durationSeconds > 0 && answer.wordCount > 0)
-  const voiceSeconds = voice.reduce((sum, answer) => sum + answer.durationSeconds, 0)
-  const estimatedFillers = voice.length ? voice.reduce((sum, answer) => {
+  const voice = submitted.flatMap((answer) => {
+    const seconds = answer.speechDurationSeconds
+    return answer.method === 'voice' && answer.wordCount > 0 && seconds && seconds > 0 && Number.isFinite(seconds)
+      ? [{ answer, seconds }] : []
+  })
+  const voiceSeconds = voice.reduce((sum, { seconds }) => sum + seconds, 0)
+  const estimatedFillers = voice.length ? voice.reduce((sum, { answer }) => {
     const fillers = answer.text.match(/(?<![\p{L}\p{N}_'’-])(?:um|uh)(?![\p{L}\p{N}_'’-])/giu)
     return sum + (fillers?.length ?? 0)
   }, 0) : undefined
@@ -36,7 +40,7 @@ export function speechStatistics(answers: Answer[], total: number): Evaluation['
     total,
     words: submitted.reduce((sum, answer) => sum + answer.wordCount, 0),
     answerSeconds: submitted.reduce((sum, answer) => sum + answer.durationSeconds, 0),
-    estimatedWpm: voiceSeconds >= 15 ? Math.round(60 * voice.reduce((sum, answer) => sum + answer.wordCount, 0) / voiceSeconds) : null,
+    estimatedWpm: voiceSeconds >= 15 ? Math.round(60 * voice.reduce((sum, { answer }) => sum + answer.wordCount, 0) / voiceSeconds) : null,
     ...(estimatedFillers !== undefined ? { estimatedFillers } : {}),
   }
 }

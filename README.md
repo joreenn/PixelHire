@@ -158,9 +158,10 @@ Vercel Hobby is for eligible personal, non-commercial use and has usage limits. 
 
 ## Known limits and future work
 
-- Transcription can miss words or punctuation. Review and edit transcripts before submission. Speaking pace and standalone filler counts are estimates based on eligible unedited voice answers.
+- Transcription can miss words or punctuation. Review and edit transcripts before submission. Speaking pace uses measured speech from unedited voice answers and appears only when enough timing is available.
 - Question-bank reports include submitted answers and practice statistics. Historical reports with scores are educational feedback.
 - Practice duration excludes explicit pauses. If you leave a session running, the active timer includes time away.
-- The history API paginates returned records. Analytics aggregates owned records on request, which may take longer for large histories.
+- Recent and oldest History pages use database cursors. Filtered History and Analytics use at most 500 candidate records and show a notice if results are partial. History dates use the start of the interview. Analytics uses completion dates for finished interviews.
+- Authenticated reads use a per-instance request limit without writing Firestore counters. Updates and account deletion still use shared Firestore rate limits.
 - The existing asset manifest can support professional portraits, additional interviewers, and more detailed mouth animation.
 - Possible extensions include additional interview languages, resume-guided practice, and administrator-managed question banks.

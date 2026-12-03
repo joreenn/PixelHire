@@ -1,22 +1,25 @@
 import { z } from 'zod'
 import { difficulties, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../shared/contracts.ts'
 import { ApiError, parse } from './http.ts'
-import type { InterviewRepository } from './persistence.ts'
+import {
+  compareHistory, decodeHistoryCursor, historyScanLimit, historyTimestamp,
+  type HistoryEntry, type HistoryReadWindow, type InterviewRepository,
+} from './persistence.ts'
 
 const number = z.string().regex(/^\d{1,5}$/).transform(Number)
 const score = number.pipe(z.number().min(0).max(100))
+const dayMilliseconds = 86_400_000
 const filterSchema = z.object({
   career: z.string().max(100).optional(), position: z.string().max(100).optional(), specialization: z.string().max(120).optional(),
   type: z.enum(interviewTypes).optional(), difficulty: z.enum(difficulties).optional(), status: z.enum(statuses).optional(),
   from: z.iso.date().optional(), to: z.iso.date().optional(), minScore: score.optional(), maxScore: score.optional(),
   page: number.pipe(z.number().min(1)).optional(), pageSize: number.pipe(z.number().min(1).max(100)).optional(),
   sort: z.enum(['newest', 'oldest', 'highest', 'lowest', 'longest', 'score-desc', 'score-asc', 'duration']).optional(),
+  cursor: z.string().max(256).optional(),
   timezone: z.string().max(80).optional(),
 })
 
 type Filters = z.infer<typeof filterSchema>
-type Entry = Awaited<ReturnType<InterviewRepository['readHistory']>>[number]
-
 function filterValues(params: URLSearchParams) {
   const values = Object.fromEntries([...params.entries()].filter(([, value]) => value !== ''))
   const filters = parse(filterSchema, values)
@@ -25,6 +28,15 @@ function filterValues(params: URLSearchParams) {
     throw new ApiError(400, 'invalid_filter_range', 'The filter start must be before the end.')
   }
   return filters
+}
+
+function readWindow(filters: Filters, basis: HistoryReadWindow['basis']): HistoryReadWindow {
+  // Include all timezones in the Firestore query, then check exact local days on the returned rows.
+  return {
+    basis,
+    ...(filters.from && filters.from > '0001-01-01' && { from: new Date(Date.parse(filters.from) - dayMilliseconds).toISOString() }),
+    ...(filters.to && filters.to < '9999-12-30' && { before: new Date(Date.parse(filters.to) + 2 * dayMilliseconds).toISOString() }),
+  }
 }
 
 function makeCalendar(timezone: string) {
@@ -45,9 +57,8 @@ function matchesName(value: string, query?: string, id?: string) {
   return !normalized || id?.toLowerCase() === normalized || value.toLowerCase().includes(normalized)
 }
 
-function match(item: HistoryItem, filter: Filters, day: (date: string) => string) {
+function match(item: HistoryItem, filter: Filters, date: string) {
   const { session, score } = item
-  const date = day(session.startedAt)
   return matchesName(session.careerField, filter.career, session.config.careerFieldId) &&
     matchesName(session.jobPosition, filter.position, session.config.jobPositionId) &&
     matchesName(session.config.specialization, filter.specialization) &&
@@ -59,10 +70,22 @@ function match(item: HistoryItem, filter: Filters, day: (date: string) => string
 export async function history(repo: InterviewRepository, params: URLSearchParams, timezone: string): Promise<HistoryPage> {
   const filters = filterValues(params)
   const day = makeCalendar(filters.timezone || timezone)
-  const items = (await repo.readHistory()).map(({ item }) => item).filter((item) => match(item, filters, day))
-  const compare = (a: HistoryItem, b: HistoryItem) => b.session.startedAt.localeCompare(a.session.startedAt)
+  const page = filters.page ?? 1
+  const pageSize = filters.pageSize ?? 10
+  const sort = filters.sort ?? 'newest'
+  const filtered = filters.career?.trim() || filters.position?.trim() || filters.specialization?.trim() || filters.type ||
+    filters.difficulty || filters.status || filters.from || filters.to || filters.minScore !== undefined || filters.maxScore !== undefined
+  if (!filtered && (sort === 'newest' || sort === 'oldest')) {
+    const cursor = filters.cursor ? decodeHistoryCursor(filters.cursor, sort) : undefined
+    if (cursor === null) throw new ApiError(400, 'invalid_cursor', 'Reload your interview history to continue.')
+    return repo.readHistoryPage({ page, pageSize, sort, cursor })
+  }
+  if (filters.cursor) throw new ApiError(400, 'invalid_cursor', 'Restart from page one when changing the history filters.')
+  const { entries, truncated } = await repo.readHistory(historyScanLimit, readWindow(filters, 'startedAt'))
+  const items = entries.map(({ item }) => item).filter((item) => match(item, filters, day(item.session.startedAt)))
+  const compare = (a: HistoryItem, b: HistoryItem) => compareHistory(a, b)
   items.sort((a, b) => {
-    switch (filters.sort) {
+    switch (sort) {
       case 'oldest': return compare(b, a)
       case 'highest':
       case 'score-desc': return (b.score ?? -1) - (a.score ?? -1) || compare(a, b)
@@ -73,12 +96,13 @@ export async function history(repo: InterviewRepository, params: URLSearchParams
       default: return compare(a, b)
     }
   })
-  const page = filters.page ?? 1
-  const pageSize = filters.pageSize ?? 10
-  return { items: items.slice((page - 1) * pageSize, page * pageSize), total: items.length, page, pageSize }
+  return {
+    items: items.slice((page - 1) * pageSize, page * pageSize), total: items.length, page, pageSize,
+    ...(truncated ? { coverage: { scanned: entries.length } } : {}),
+  }
 }
 
-function distribution(items: Entry[], choose: (value: Entry) => string) {
+function distribution(items: HistoryEntry[], choose: (value: HistoryEntry) => string) {
   const counts = new Map<string, number>()
   for (const item of items) {
     const name = choose(item)
@@ -88,10 +112,14 @@ function distribution(items: Entry[], choose: (value: Entry) => string) {
 }
 
 function offsetDay(day: string, diff: number) {
-  return new Date(Date.parse(`${day}T00:00:00Z`) + diff * 86400000).toISOString().slice(0, 10)
+  return new Date(Date.parse(`${day}T00:00:00Z`) + diff * dayMilliseconds).toISOString().slice(0, 10)
 }
 
-function frequentImprovements(entries: Entry[]) {
+function activityTimestamp(item: HistoryItem) {
+  return historyTimestamp(item, 'completion')
+}
+
+function frequentImprovements(entries: HistoryEntry[]) {
   const counts = new Map<string, { name: string; count: number }>()
   for (const { evaluation } of entries) {
     const seen = new Set<string>()
@@ -110,13 +138,14 @@ function frequentImprovements(entries: Entry[]) {
 export async function analytics(repo: InterviewRepository, params: URLSearchParams, timezone: string): Promise<Analytics> {
   const filters = filterValues(params)
   const day = makeCalendar(filters.timezone || timezone)
-  const data = (await repo.readHistory()).filter(({ item }) => match(item, filters, day))
+  const { entries, truncated } = await repo.readHistory(historyScanLimit, readWindow(filters, 'completion'))
+  const data = entries.filter(({ item }) => match(item, filters, day(activityTimestamp(item))))
   const completed = data.filter(({ item }) => ['completed', 'completed-without-evaluation'].includes(item.session.status))
   const scores = data.flatMap(({ item, evaluation }) => item.score !== null && evaluation?.status === 'completed'
-    ? [{ date: item.session.completedAt || item.session.startedAt, score: item.score, skills: evaluation.categoryScores }] : [])
+    ? [{ date: activityTimestamp(item), score: item.score, skills: evaluation.categoryScores }] : [])
     .sort((a, b) => a.date.localeCompare(b.date)).map((entry) => ({ ...entry, date: day(entry.date) }))
   const evaluated = data.filter(({ evaluation }) => evaluation?.status === 'completed')
-  const active = completed.map(({ item }) => day(item.session.completedAt || item.session.startedAt))
+  const active = completed.map(({ item }) => day(activityTimestamp(item)))
   const today = day(new Date())
   const weekStart = offsetDay(today, -6)
   const monthStart = offsetDay(today, -29)
@@ -138,13 +167,14 @@ export async function analytics(repo: InterviewRepository, params: URLSearchPara
     streak, weeklyActivity: active.filter((date) => date >= weekStart && date <= today).length,
     monthlyActivity: active.filter((date) => date >= monthStart && date <= today).length,
     trend: scores,
-    activity: distribution(completed, ({ item }) => day(item.session.completedAt || item.session.startedAt))
+    activity: distribution(completed, ({ item }) => day(activityTimestamp(item)))
       .map(({ name, count }) => ({ date: name, count })).sort((a, b) => a.date.localeCompare(b.date)),
     careers: distribution(data, ({ item }) => item.session.careerField), types: distribution(data, ({ item }) => item.session.config.interviewType),
     competencies: evaluated.flatMap(({ item, evaluation }) => evaluation?.professionalCompetencies.map(({ name, score }) => ({
-      career: item.session.careerField, position: item.session.jobPosition, date: day(item.session.completedAt || item.session.startedAt), name, score,
+      career: item.session.careerField, position: item.session.jobPosition, date: day(activityTimestamp(item)), name, score,
     })) || []).sort((a, b) => a.date.localeCompare(b.date)),
     recommendations: [...recommendations.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name]) => name),
     improvementAreas: frequentImprovements(evaluated),
+    ...(truncated ? { coverage: { scanned: entries.length } } : {}),
   }
 }

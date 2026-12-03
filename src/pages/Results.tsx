@@ -175,6 +175,6 @@ function EvaluationSections({ evaluation }: { evaluation: Evaluation }) {
       <div><dt>Average answering time</dt><dd>{statistics.answered ? duration(Math.round(statistics.answerSeconds / statistics.answered)) : '—'}</dd></div>
       <div><dt>Estimated speaking pace</dt><dd>{statistics.estimatedWpm === null ? 'Unavailable' : `${statistics.estimatedWpm} words per minute`}</dd></div>
       {statistics.estimatedFillers !== undefined && <div><dt>Estimated “um” and “uh”</dt><dd>{statistics.estimatedFillers}</dd></div>}
-    </dl>{statistics.estimatedWpm !== null && <p className="muted speech-estimate-note">Speech estimates use unedited voice transcripts. Your browser may omit fillers or misrecognize words.</p>}</section>
+    </dl>{statistics.estimatedWpm !== null && <p className="muted speech-estimate-note">Speaking pace uses measured speech in unedited voice answers. Your browser may omit fillers or misrecognize words.</p>}</section>
   </>
 }

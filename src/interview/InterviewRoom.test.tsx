@@ -4,11 +4,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { interviewConfigSchema, type DeviceSettings, type InterviewDetail } from '../../shared/contracts'
-import { api } from '../lib/api'
+import { api, ApiError } from '../lib/api'
 import InterviewRoom from './InterviewRoom'
 import type { RecognitionEvent } from './speech'
 
-vi.mock('../lib/api', () => ({ api: vi.fn() }))
+vi.mock('../lib/api', async importOriginal => ({ ...await importOriginal<typeof import('../lib/api')>(), api: vi.fn() }))
 vi.mock('./InterviewerAvatar', () => ({
   characterNames: { alex: 'Alex', sarah: 'Sarah' },
   InterviewerAvatar: () => <img alt="Pixel-art interviewer" />,
@@ -24,6 +24,8 @@ const stopTrack = vi.fn()
 class Recognition {
   static active: Recognition | undefined
   onstart: (() => void) | null = null
+  onspeechstart: (() => void) | null = null
+  onspeechend: (() => void) | null = null
   onresult: ((event: RecognitionEvent) => void) | null = null
   onerror: ((event: { error: string }) => void) | null = null
   onend: (() => void) | null = null
@@ -258,4 +260,144 @@ it('aborts the pending room operation and releases both streams when unmounted',
   await act(async () => { lateResponse(record) })
   expect(Recognition.active).toBeUndefined()
   expect(api).toHaveBeenCalledTimes(2)
+})
+
+it('releases the microphone on terminal recognition failure and only restarts on request', async () => {
+  mockAudio()
+  vi.mocked(api).mockResolvedValueOnce(report({ microphone: true }))
+  renderRoom()
+  fireEvent.click(await screen.findByRole('button', { name: 'Start microphone' }))
+  await waitFor(() => expect(Recognition.active).toBeDefined())
+  act(() => voiceEvent([['A completed answer.', true], ['interim text', false]]))
+
+  act(() => Recognition.active?.onerror?.({ error: 'network' }))
+  expect(screen.getByText(/speech recognition could not connect/i)).toBeVisible()
+  expect(Recognition.active).toBeUndefined()
+  expect(stopTrack).toHaveBeenCalledOnce()
+  expect(screen.getByRole('textbox')).toHaveValue('A completed answer.')
+  expect(screen.queryByText('interim text')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Submit answer' })).toBeEnabled()
+  expect(getUserMedia).toHaveBeenCalledOnce()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }))
+  await waitFor(() => expect(sequence).toEqual(['recognize', 'abort', 'recognize']))
+  expect(getUserMedia).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('textbox')).toHaveValue('A completed answer.')
+})
+
+it('ends recognition if the microphone track disconnects', async () => {
+  mockAudio()
+  const track = Object.assign(new EventTarget(), { stop: vi.fn() })
+  getUserMedia.mockResolvedValueOnce({ active: true, getTracks: () => [track] } as unknown as MediaStream)
+  vi.mocked(api).mockResolvedValueOnce(report({ microphone: true }))
+  renderRoom()
+  fireEvent.click(await screen.findByRole('button', { name: 'Start microphone' }))
+  await waitFor(() => expect(Recognition.active).toBeDefined())
+  act(() => track.dispatchEvent(new Event('ended')))
+  expect(Recognition.active).toBeUndefined()
+  expect(screen.getByText(/microphone stopped/i)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Start microphone' })).toBeEnabled()
+})
+
+it('unlocks a rejected answer without discarding the draft and allows a correction', async () => {
+  const record = report()
+  vi.mocked(api)
+    .mockResolvedValueOnce(record)
+    .mockRejectedValueOnce(new ApiError('Keep your answer to 4 characters or fewer.', 400, 'answer_length'))
+    .mockResolvedValueOnce({
+      ...record,
+      session: { ...record.session, currentQuestionNumber: 2 },
+      questions: [...record.questions, { ...record.questions[0], id: 'question-2', number: 2, text: 'Which records would you review?' }],
+      answers: [{ id: 'answer-1', questionId: 'question-1', method: 'text', text: 'Done', durationSeconds: 1, wordCount: 1, skipped: false }],
+    })
+  renderRoom()
+  await screen.findByText(record.questions[0].text)
+  const answer = screen.getByRole('textbox')
+  fireEvent.change(answer, { target: { value: 'Too long.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Keep your answer to 4 characters or fewer.')
+  expect(answer).toHaveValue('Too long.')
+  expect(answer).not.toHaveAttribute('readonly')
+  expect(screen.getByRole('button', { name: 'Skip question' })).toBeEnabled()
+  fireEvent.change(answer, { target: { value: 'Done' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+  expect(await screen.findByText('Which records would you review?')).toBeVisible()
+  expect(api).toHaveBeenLastCalledWith(`${endpoint}/answer`, expect.objectContaining({ body: expect.objectContaining({ text: 'Done' }) }))
+})
+
+it('refreshes stale progress without submitting the old draft against the new question', async () => {
+  const record = report()
+  vi.mocked(api)
+    .mockResolvedValueOnce(record)
+    .mockRejectedValueOnce(new ApiError('This question already has a saved answer.', 409, 'already_answered'))
+    .mockResolvedValueOnce({
+      ...record,
+      session: { ...record.session, currentQuestionNumber: 2 },
+      questions: [...record.questions, { ...record.questions[0], id: 'question-2', number: 2, text: 'Which records would you review?' }],
+      answers: [{ id: 'answer-1', questionId: 'question-1', method: 'text', text: 'Answer from the other tab.', durationSeconds: 1, wordCount: 5, skipped: false }],
+    })
+  renderRoom()
+  await screen.findByText(record.questions[0].text)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Unsaved text from this tab.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+  expect(await screen.findByText('Which records would you review?')).toBeVisible()
+  expect(screen.getByRole('textbox')).toHaveValue('')
+  expect(screen.getByRole('textbox')).not.toHaveAttribute('readonly')
+  expect(screen.getByRole('button', { name: 'Submit answer' })).toBeDisabled()
+  expect(screen.getByText('Draft from the previous question')).toBeVisible()
+  expect(screen.getByText('Unsaved text from this tab.')).toBeInTheDocument()
+  expect(api).toHaveBeenCalledTimes(3)
+  expect(api).toHaveBeenLastCalledWith(endpoint, expect.not.objectContaining({ method: 'POST' }))
+})
+
+it('only rechecks the report when another tab has deleted the interview', async () => {
+  const record = report()
+  const missing = new ApiError('This interview could not be found.', 404, 'interview_not_found')
+  vi.mocked(api)
+    .mockResolvedValueOnce(record)
+    .mockRejectedValueOnce(missing)
+    .mockRejectedValueOnce(missing)
+    .mockRejectedValueOnce(missing)
+  renderRoom()
+  await screen.findByText(record.questions[0].text)
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'A draft I can still copy.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('This interview could not be found.')
+  expect(screen.getByRole('textbox')).toHaveValue('A draft I can still copy.')
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(api).toHaveBeenCalledTimes(4))
+  expect(api).toHaveBeenLastCalledWith(endpoint, expect.not.objectContaining({ method: 'POST' }))
+  expect(vi.mocked(api).mock.calls.filter(([url]) => url.endsWith('/answer'))).toHaveLength(1)
+})
+
+it.each([
+  ['measured voice', true, false, 10],
+  ['missing speech boundary', false, false, undefined],
+  ['edited transcript', true, true, undefined],
+] as const)('reports speech duration independently of preparation time for %s', async (_case, hasEnd, edited, measured) => {
+  mockAudio()
+  vi.useFakeTimers()
+  const record = report({ microphone: true })
+  vi.mocked(api).mockResolvedValueOnce(record).mockResolvedValueOnce({
+    ...record,
+    session: { ...record.session, currentQuestionNumber: 2 },
+    questions: [...record.questions, { ...record.questions[0], id: 'question-2', number: 2 }],
+    answers: [{ id: 'answer-1', questionId: 'question-1', method: edited ? 'mixed' : 'voice', text: 'A complete spoken answer.', durationSeconds: 70, wordCount: 4, skipped: false }],
+  })
+  await act(async () => { renderRoom() })
+  await act(async () => { await vi.advanceTimersByTimeAsync(50_000) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start microphone' })) })
+  act(() => Recognition.active?.onspeechstart?.())
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+  if (hasEnd) act(() => Recognition.active?.onspeechend?.())
+  act(() => voiceEvent([['A complete spoken answer.', true]]))
+  await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+  if (edited) fireEvent.change(screen.getByRole('textbox'), { target: { value: 'A corrected spoken answer.' } })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Submit answer' })) })
+
+  const body = vi.mocked(api).mock.calls[1][1]?.body
+  expect(body).toMatchObject({ durationSeconds: 70, method: edited ? 'mixed' : 'voice' })
+  if (measured === undefined) expect(body).not.toHaveProperty('speechDurationSeconds')
+  else expect(body).toHaveProperty('speechDurationSeconds', measured)
 })

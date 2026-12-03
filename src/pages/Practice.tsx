@@ -12,14 +12,19 @@ const DashboardCharts = lazy(() => import('./DashboardCharts'))
 
 export function useTimezone() {
   const { session, name } = useSession()
-  return useQuery(() => loadProfile(session?.user.id, name), `profile-timezone-${session?.user.id ?? 'demo'}`).data?.timezone ?? 'Asia/Manila'
+  return useQuery(signal => loadProfile(session?.user.id, name, signal), `profile-timezone-${session?.user.id ?? 'demo'}`).data?.timezone ?? 'Asia/Manila'
+}
+
+export function CoverageNotice({ scanned }: { scanned: number }) {
+  return <p className="notice" role="status">This view is based on {scanned.toLocaleString()} interviews. Narrow the date range in History or Analytics to include older matches.</p>
 }
 
 export function Dashboard() {
   const { name, preview, session } = useSession()
-  const profile = useQuery(() => loadProfile(session?.user.id, name), `dashboard-profile-${session?.user.id}`)
+  const profile = useQuery(signal => loadProfile(session?.user.id, name, signal), `dashboard-profile-${session?.user.id}`)
   const timezone = profile.data?.timezone ?? 'Asia/Manila'
-  const analytics = useQuery(signal => api<Analytics>(`/analytics?timezone=${encodeURIComponent(timezone)}`, { signal }), `dashboard-analytics-${timezone}`)
+  const statsReady = !profile.loading
+  const analytics = useQuery(signal => statsReady ? api<Analytics>(`/analytics?timezone=${encodeURIComponent(timezone)}`, { signal }) : Promise.resolve(null), `dashboard-analytics-${statsReady}-${timezone}`)
   const history = useQuery(signal => api<HistoryPage>('/interviews?pageSize=5', { signal }), 'dashboard-history')
   const displayName = profile.data?.full_name.split(' ')[0] || name.split(' ')[0]
   const stats = analytics.data
@@ -43,8 +48,9 @@ export function Dashboard() {
       </div>
     </section>
     {preview && <div className="notice demo-notice">Local demo · Practice data is temporary and AI evaluation is disabled.</div>}
-    {analytics.loading && !stats && <Spinner text="Loading practice statistics…"/>}
+    {(!statsReady || analytics.loading) && !stats && <Spinner text="Loading practice statistics…"/>}
     {analytics.error && <Problem error={analytics.error} retry={analytics.reload}/>}
+    {stats?.coverage && <CoverageNotice scanned={stats.coverage.scanned}/>}
     {stats && <div className="stat-grid workspace-stats">{tiles.map(([Icon, label, value]) => <article className="panel stat" key={label}><span className="feature-icon"><Icon size={18} aria-hidden="true"/></span><strong>{value}</strong><p>{label}</p></article>)}</div>}
     {stats && (stats.trend.length > 0 ? (
       <Suspense fallback={<Spinner text="Loading performance charts…"/>}><DashboardCharts trend={stats.trend}/></Suspense>
@@ -67,15 +73,27 @@ export function Dashboard() {
 export function History() {
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [page, setPage] = useState(1)
+  const [cursors, setCursors] = useState<(string | undefined)[]>([])
   const [removing, setRemoving] = useState<string | null>(null)
   const [working, setWorking] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const timezone = useTimezone()
-  const query = new URLSearchParams(Object.entries({ ...filters, page: String(page), pageSize: '10', timezone }).filter(([, value]) => value)).toString()
+  const params = new URLSearchParams(Object.entries({ ...filters, page: String(page), pageSize: '10', timezone }).filter(([, value]) => value))
+  const cursor = cursors[page - 1]
+  if (cursor) params.set('cursor', cursor)
+  const query = params.toString()
   const result = useQuery(signal => api<HistoryPage>(`/interviews?${query}`, { signal }), query)
+  const pageCount = result.data ? Math.ceil(result.data.total / result.data.pageSize) : 0
+  const hasNext = Boolean(result.data?.nextCursor) || page < pageCount
 
-  function update(values: Record<string, string>) { setFilters(values); setPage(1) }
+  function update(values: Record<string, string>) { setFilters(values); setPage(1); setCursors([]) }
+
+  function nextPage() {
+    const cursor = result.data?.nextCursor
+    setCursors(current => [...current.slice(0, page), cursor])
+    setPage(page + 1)
+  }
   async function remove() {
     if (!removing || working) return
     setWorking(true); setError('')
@@ -93,8 +111,9 @@ export function History() {
     <section className="panel content-panel workspace-recent" aria-label="Saved interviews">
       {result.loading && <Spinner/>}{result.error && <Problem error={result.error} retry={result.reload}/>}
       {message && <div className="notice" role="status">{message}</div>}
+      {result.data?.coverage && <CoverageNotice scanned={result.data.coverage.scanned}/>}
       {!result.loading && result.data && (result.data.items.length ? <InterviewTable items={result.data.items} timezone={timezone} remove={id => { setError(''); setMessage(''); setRemoving(id) }}/> : <Empty title="No interviews found"><p>Try clearing your filters or start a new practice.</p></Empty>)}
-      {result.data && result.data.total > result.data.pageSize && <div className="pagination"><button type="button" className="button secondary" disabled={page <= 1 || result.loading} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {Math.ceil(result.data.total / result.data.pageSize)}</span><button type="button" className="button secondary" disabled={page >= Math.ceil(result.data.total / result.data.pageSize) || result.loading} onClick={() => setPage(page + 1)}>Next</button></div>}
+      {result.data && (page > 1 || hasNext) && <div className="pagination"><button type="button" className="button secondary" disabled={page <= 1 || result.loading} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page} of {Math.max(page, pageCount)}</span><button type="button" className="button secondary" disabled={!hasNext || result.loading} onClick={nextPage}>Next</button></div>}
     </section>
     {removing && <Confirm title="Delete this interview?" cancel={() => setRemoving(null)} confirm={() => void remove()} working={working} error={error}>The transcript and evaluation will be removed from your history.</Confirm>}
   </div>
@@ -109,8 +128,8 @@ export function Filters({ values, change, history = false }: { values: Record<st
     <div className="form-grid filter-grid">{textFields.map(([key, label]) => <label key={key}>{label}<input value={form[key] ?? ''} maxLength={120} onChange={event => set(key, event.target.value)} /></label>)}
       <label>Interview type<select value={form.type ?? ''} onChange={event => set('type', event.target.value)}><option value="">All types</option>{interviewTypes.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
       <label>Difficulty<select value={form.difficulty ?? ''} onChange={event => set('difficulty', event.target.value)}><option value="">All difficulties</option>{difficulties.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
-      <label>From<input type="date" value={form.from ?? ''} onChange={event => set('from', event.target.value)}/></label>
-      <label>To<input type="date" min={form.from || undefined} value={form.to ?? ''} onChange={event => set('to', event.target.value)}/></label>
+      <label>{history ? 'Start date from' : 'Completion date from'}<input type="date" value={form.from ?? ''} onChange={event => set('from', event.target.value)}/></label>
+      <label>{history ? 'Start date to' : 'Completion date to'}<input type="date" min={form.from || undefined} value={form.to ?? ''} onChange={event => set('to', event.target.value)}/></label>
       {history && <><label>Status<select value={form.status ?? ''} onChange={event => set('status', event.target.value)}><option value="">All statuses</option>{statuses.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
         <label>Minimum score<input type="number" min="0" max="100" value={form.minScore ?? ''} onChange={event => set('minScore', event.target.value)}/></label>
         <label>Maximum score<input type="number" min={form.minScore || '0'} max="100" value={form.maxScore ?? ''} onChange={event => set('maxScore', event.target.value)}/></label>
@@ -120,7 +139,7 @@ export function Filters({ values, change, history = false }: { values: Record<st
 }
 
 function InterviewTable({ items, timezone, remove }: { items: HistoryItem[]; timezone: string; remove?: (id: string) => void }) {
-  return <div className="table-scroll workspace-table"><table><thead><tr><th scope="col">Position</th><th scope="col">Session</th><th scope="col">Date</th><th scope="col">Score</th><th scope="col">Actions</th></tr></thead><tbody>{items.map(({ session, score }) => {
+  return <div className="table-scroll workspace-table"><table><thead><tr><th scope="col">Position</th><th scope="col">Session</th><th scope="col">Started</th><th scope="col">Score</th><th scope="col">Actions</th></tr></thead><tbody>{items.map(({ session, score }) => {
     const active = session.status === 'in-progress' || session.status === 'paused'
     return <tr key={session.id}><td><strong>{session.jobPosition}</strong><small>{session.careerField}{session.config.specialization ? ` · ${session.config.specialization}` : ''}</small></td><td><span className={`workspace-session-status${active ? ' is-active' : ''}`}>{title(session.status)}</span><small>{title(session.config.interviewType)} · {title(session.config.interviewer)} · {title(session.config.difficulty)} · {duration(session.durationSeconds)}</small></td><td>{formatDate(session.startedAt, timezone)}</td><td><span className="workspace-table-score">{score === null ? '—' : `${score}/100`}</span></td>
       <td><div className="table-actions"><Link to={`/interview/${session.id}${active ? '' : '/results'}`}>{active ? 'Resume' : 'View Results'}</Link>{remove && <><Link to={`/interview/${session.id}/results#transcript`}>Transcript</Link><Link to="/interview/setup" state={{ config: session.config }}>Practice Again</Link><button type="button" className="text-button danger-text" onClick={() => remove(session.id)}>Delete</button></>}</div></td></tr>

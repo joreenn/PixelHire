@@ -21,6 +21,23 @@ const invalidTokenCodes = new Set([
   'auth/argument-error', 'auth/invalid-argument', 'auth/invalid-id-token', 'auth/id-token-expired',
   'auth/id-token-revoked', 'auth/user-disabled', 'auth/user-not-found',
 ])
+const readLimits = new Map<string, number>()
+const maxReadAccounts = 4_096
+const readLimit = 160
+let readWindow = 0
+
+function allowRead(userId: string) {
+  const window = Math.floor(Date.now() / 60_000)
+  if (window !== readWindow) {
+    readLimits.clear()
+    readWindow = window
+  }
+  const count = readLimits.get(userId)
+  if (count === undefined && readLimits.size >= maxReadAccounts) return false
+  if ((count ?? 0) >= readLimit) return false
+  readLimits.set(userId, (count ?? 0) + 1)
+  return true
+}
 
 function firebaseErrorCode(error: unknown) {
   return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' ? error.code : ''
@@ -79,12 +96,14 @@ export async function fetchHandler(request: Request): Promise<Response> {
 
     checkOrigin(request, settings.appUrl)
     const { userId, repo, identity, auth } = await authenticate(request, settings.demo)
-    const interviews = new Interviews(repo, settings, userId)
     const read = method === 'GET'
     const deletingAccount = resource === 'account' && !id && method === 'DELETE'
-    if (!await repo.rateLimit(read ? 'read' : deletingAccount ? 'account' : 'write', read ? 160 : deletingAccount ? 4 : 70, 60)) {
+    const allowed = read ? allowRead(userId) : await repo.rateLimit(deletingAccount ? 'account' : 'write', deletingAccount ? 4 : 70, 60)
+    if (!allowed) {
       throw new ApiError(429, 'rate_limit', 'Too many requests. Wait a minute and try again.')
     }
+    if (read) await repo.assertActive()
+    const interviews = new Interviews(repo, settings, userId)
 
     switch (resource) {
       case 'careers': {

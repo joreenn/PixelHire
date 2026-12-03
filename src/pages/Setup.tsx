@@ -4,13 +4,14 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { categories, devicesSchema, difficulties, experienceLevels, interviewConfigSchema, interviewTypes, languages, personalities, questionCounts, type CareerField, type InterviewConfig, type InterviewDetail, type JobPosition } from '../../shared/contracts'
 import { api } from '../lib/api'
 import { useSession } from '../lib/session'
-import { devicesFrom, loadProfile, loadSettings } from '../lib/preferences'
+import { devicesFrom, loadAccountPreferences } from '../lib/preferences'
 import { DeviceTest } from '../interview/DeviceTest'
 import { useVoices } from '../interview/speech'
 import { PageHeading, Problem, Spinner, title, useQuery } from '../ui'
 import './workspace.css'
 
 type Draft = InterviewConfig
+type Devices = Draft['devices']
 const steps = [
   [BriefcaseBusiness, 'Career', 'Choose your career'],
   [Settings2, 'Format', 'Configure your interview'],
@@ -37,7 +38,7 @@ export default function Setup() {
   const [restored] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { draft: Draft; step: number; customField: boolean; customPosition: boolean } | null } catch { return null }
   })
-  const [draft, setDraft] = useState<Draft>(() => ({ ...defaultDraft, ...restored?.draft, ...previous, ...(previous ? { consent: false } : {}), devices: devicesSchema.parse(previous?.devices ?? restored?.draft.devices ?? {}) }))
+  const [draft, setDraft] = useState<Draft>(() => ({ ...defaultDraft, mode: aiAvailable ? 'ai' : 'basic', ...restored?.draft, ...previous, ...(previous ? { consent: false } : {}), devices: devicesSchema.parse(previous?.devices ?? restored?.draft.devices ?? {}) }))
   const [step, setStep] = useState(previous ? 0 : Math.min(4, Math.max(0, restored?.step ?? 0)))
   const [customField, setCustomField] = useState(Boolean(previous ? previous.customCareer : restored?.customField))
   const [customPosition, setCustomPosition] = useState(Boolean(previous ? previous.customPosition : restored?.customPosition))
@@ -46,6 +47,9 @@ export default function Setup() {
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
   const operation = useRef<{ fingerprint: string; key: string } | null>(null)
+  const edited = useRef(new Set<keyof Draft>())
+  const editedDevices = useRef(new Set<keyof Devices>())
+  const userId = session?.user.id
   const voices = useVoices()
   const fields = useQuery(signal => api<CareerField[]>('/careers', { signal }), 'careers')
   const fieldId = draft.careerFieldId
@@ -56,28 +60,46 @@ export default function Setup() {
 
   useEffect(() => {
     if (restored || previous) return
-    let current = true
-    void Promise.all([loadSettings(session?.user.id), loadProfile(session?.user.id, 'there')]).then(([settings, profile]) => {
-      if (!current) return
-      setDraft(value => ({
-        ...value, careerFieldId: value.careerFieldId ?? (profile.preferred_career_field_id || undefined),
-        jobPositionId: value.jobPositionId ?? (profile.preferred_job_position_id || undefined), specialization: value.specialization || profile.preferred_specialization,
+    const controller = new AbortController()
+    void loadAccountPreferences(userId, 'there', controller.signal).then(({ settings, profile }) => {
+      if (controller.signal.aborted) return
+      const defaults: Partial<Draft> = {
+        careerFieldId: profile.preferred_career_field_id || undefined,
+        jobPositionId: profile.preferred_career_field_id ? profile.preferred_job_position_id || undefined : undefined,
+        specialization: profile.preferred_specialization,
         experience: profile.experience_level, interviewer: settings.preferred_interviewer,
         personality: settings.preferred_personality, interviewType: settings.preferred_interview_type,
         difficulty: settings.preferred_difficulty, questionCount: settings.preferred_question_count,
-        language: settings.preferred_language, devices: devicesFrom(settings), mode: aiAvailable ? 'ai' : 'basic',
-      }))
+        language: settings.preferred_language,
+      }
+      for (const key of edited.current) delete defaults[key]
+      const deviceDefaults: Partial<Devices> = devicesFrom(settings)
+      for (const key of editedDevices.current) delete deviceDefaults[key]
+      setDraft(value => ({ ...value, ...defaults, devices: { ...value.devices, ...deviceDefaults } }))
     }).catch(() => {})
-    return () => { current = false }
-  }, [aiAvailable, previous, restored, session?.user.id])
+    return () => controller.abort()
+  }, [previous, restored, userId])
 
   useEffect(() => {
     sessionStorage.setItem(storageKey, JSON.stringify({ draft, step, customField, customPosition }))
   }, [customField, customPosition, draft, step, storageKey])
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
+    edited.current.add(key)
     setError('')
     setDraft(current => ({ ...current, [key]: value }))
+  }
+
+  function updateCareer(values: Partial<Draft>) {
+    for (const key of ['careerFieldId', 'jobPositionId', 'specialization'] as const) edited.current.add(key)
+    setError('')
+    setDraft(current => ({ ...current, ...values }))
+  }
+
+  function updateDevice<K extends keyof Devices>(key: K, value: Devices[K]) {
+    editedDevices.current.add(key)
+    setDraft(current => ({ ...current, devices: { ...current.devices, [key]: value } }))
+    setError('')
   }
 
   function move(next: number) {
@@ -122,13 +144,13 @@ export default function Setup() {
           const Icon = fieldIcons[field.icon] || BriefcaseBusiness
           return <button type="button" className="select-card" key={field.id} aria-pressed={!customField && fieldId === field.id} onClick={() => {
             if (fieldId === field.id && !customField) return
-            setCustomField(false); setCustomPosition(false); setJobSearch(''); setError('')
-            setDraft(value => ({ ...value, careerFieldId: field.id, jobPositionId: undefined, customCareer: undefined, customPosition: undefined, specialization: '', description: '' }))
+            setCustomField(false); setCustomPosition(false); setJobSearch('')
+            updateCareer({ careerFieldId: field.id, jobPositionId: undefined, customCareer: undefined, customPosition: undefined, specialization: '', description: '' })
           }}><span className="feature-icon"><Icon size={18}/></span><span><strong>{field.name}</strong><small>{field.description}</small></span></button>
         })}<button type="button" className="select-card workspace-custom-card" aria-pressed={customField} onClick={() => {
           if (customField) return
-          setCustomField(true); setCustomPosition(true); setError('')
-          setDraft(value => ({ ...value, careerFieldId: undefined, jobPositionId: undefined, specialization: '', description: '' }))
+          setCustomField(true); setCustomPosition(true)
+          updateCareer({ careerFieldId: undefined, jobPositionId: undefined, specialization: '', description: '' })
         }}><span className="feature-icon"><Plus size={18}/></span><span><strong>Custom career</strong><small>Enter a field and position.</small></span></button></div>
         {customField && <label>Custom career field<input value={draft.customCareer ?? ''} maxLength={100} onChange={event => update('customCareer', event.target.value)}/></label>}
         {fieldId && !customField && <div className="form-grid">
@@ -137,7 +159,7 @@ export default function Setup() {
             const custom = event.target.value === 'custom'
             const jobPositionId = custom ? undefined : event.target.value || undefined
             setCustomPosition(custom)
-            setDraft(value => ({ ...value, jobPositionId, customPosition: undefined, specialization: '', description: '' })); setError('')
+            updateCareer({ jobPositionId, customPosition: undefined, specialization: '', description: '' })
           }}><option value="">{positions.loading ? 'Loading positions…' : 'Choose a position'}</option>{currentPositions.filter(position => position.id === draft.jobPositionId || position.name.toLowerCase().includes(jobSearch.trim().toLowerCase())).map(position => <option key={position.id} value={position.id}>{position.name}</option>)}<option value="custom">Custom position</option></select></label>
         </div>}
         {fieldId && positions.error && <Problem error={positions.error} retry={positions.reload}/>}
@@ -160,10 +182,10 @@ export default function Setup() {
         <DeviceTest character={draft.interviewer} language={draft.language} selectedVoice={draft.devices.voiceURI} speechRate={draft.devices.rate}/>
         <div className="form-grid">
           <Select label="Interview language" values={languages} value={draft.language} change={value => update('language', value)}/>
-          <label>Interviewer voice<select value={draft.devices.voiceURI} onChange={event => update('devices', { ...draft.devices, voiceURI: event.target.value })}><option value="">Browser default</option>{voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}</select></label>
-          <label>Speech rate<select value={draft.devices.rate} onChange={event => update('devices', { ...draft.devices, rate: Number(event.target.value) })}>{[.75, 1, 1.25, 1.5].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
+          <label>Interviewer voice<select value={draft.devices.voiceURI} onChange={event => updateDevice('voiceURI', event.target.value)}><option value="">Browser default</option>{voices.map(voice => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} ({voice.lang})</option>)}</select></label>
+          <label>Speech rate<select value={draft.devices.rate} onChange={event => updateDevice('rate', Number(event.target.value))}>{[.75, 1, 1.25, 1.5].map(rate => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
         </div>
-        <div className="form-grid workspace-device-toggles">{([['voice', 'Voice playback'], ['subtitles', 'Subtitles'], ['microphone', 'Prefer answering by microphone'], ['camera', 'Start with a camera preview'], ['autoSubmit', 'Submit after sustained silence'], ['reducedMotion', 'Reduce animations']] as const).map(([key, label]) => <label className="checkbox-line" key={key}><input type="checkbox" checked={draft.devices[key]} onChange={event => update('devices', { ...draft.devices, [key]: event.target.checked })}/>{label}</label>)}</div>
+        <div className="form-grid workspace-device-toggles">{([['voice', 'Voice playback'], ['subtitles', 'Subtitles'], ['microphone', 'Prefer answering by microphone'], ['camera', 'Start with a camera preview'], ['autoSubmit', 'Submit after sustained silence'], ['reducedMotion', 'Reduce animations']] as const).map(([key, label]) => <label className="checkbox-line" key={key}><input type="checkbox" checked={draft.devices[key]} onChange={event => updateDevice(key, event.target.checked)}/>{label}</label>)}</div>
         <p className="muted">Browser speech recognition may process audio through the browser vendor. You can always type or edit your answers.</p>
       </div>}
       {step === 4 && <div className="stack">

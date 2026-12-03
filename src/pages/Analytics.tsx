@@ -4,7 +4,7 @@ import { Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContai
 import { scoreKeys, type Analytics as AnalyticsData } from '../../shared/contracts'
 import { api } from '../lib/api'
 import { duration, Empty, PageHeading, Problem, Spinner, useQuery } from '../ui'
-import { Filters, useTimezone } from './Practice'
+import { CoverageNotice, Filters, useTimezone } from './Practice'
 import { skillNames } from './Results'
 
 const palette = ['var(--workspace-chart-1)', 'var(--workspace-chart-2)', 'var(--workspace-chart-3)', 'var(--workspace-chart-4)', 'var(--workspace-chart-5)']
@@ -35,9 +35,10 @@ export default function Analytics() {
     [TrendingUp, 'This week', stats.weeklyActivity], [CalendarDays, 'This month', stats.monthlyActivity],
   ] as const : []
 
-  return <div className="workspace-stack workspace-analytics"><PageHeading title="Performance analytics">Review your practice activity and compare evaluated interviews across time.</PageHeading>
+  return <div className="workspace-stack workspace-analytics"><PageHeading title="Performance analytics">Date filters use the completion date for finished interviews and the start date for open interviews.</PageHeading>
     <section className="panel content-panel workspace-filter-panel"><Filters values={filters} change={value => { setFilters(value); setSelectedCompetency('') }}/></section>
     {result.loading && !stats && <Spinner/>}{result.error && <Problem error={result.error} retry={result.reload}/>}
+    {stats?.coverage && <CoverageNotice scanned={stats.coverage.scanned}/>}
     {stats && <><div className="stat-grid workspace-stats workspace-analytics-stats">{tiles.map(([Icon, label, value]) => <article className="panel stat" key={label}><span className="feature-icon"><Icon size={18} aria-hidden="true"/></span><strong>{value}</strong><p>{label}</p></article>)}</div>
     <div className="chart-grid workspace-panels">
       <section className="panel content-panel chart"><h2>Overall score trend</h2>{series.length ? <ResponsiveContainer width="100%" height={240} minWidth={0}><LineChart data={series}><CartesianGrid stroke="var(--border)" strokeDasharray="4 4"/><XAxis dataKey="date" tick={ticks}/><YAxis domain={[0, 100]} tick={ticks}/><Tooltip contentStyle={tooltip}/><Line type="monotone" dataKey="score" name="Practice score" stroke={palette[0]} strokeWidth={3}/></LineChart></ResponsiveContainer> : <Empty title="No evaluated interviews"/>}</section>

@@ -4,7 +4,11 @@ import { careerFields, jobPositions } from '../shared/catalog.ts'
 import { questionBank } from '../shared/questionBank.ts'
 import type { Answer, Evaluation, InterviewSession, Question } from '../shared/contracts.ts'
 import type { AIQuota, AIQuotaDecision } from './gemini.ts'
-import type { InterviewRepository, OperationClaim, StoredDetail } from './persistence.ts'
+import {
+  compareHistory, encodeHistoryCursor, historyOffsetLimit, historyTimestamp, type HistoryPageOptions,
+  type HistoryReadWindow, type InterviewRepository, type OperationClaim, type OperationLease, type StoredDetail,
+} from './persistence.ts'
+import { ApiError } from './http.ts'
 
 const sessions = new Map<string, StoredDetail>()
 const operations = new Map<string, { fingerprint: string; status: 'pending' | 'finished' | 'claimed'; lease: string; expires: number }>()
@@ -25,9 +29,9 @@ export class DemoRepository implements InterviewRepository {
     }
   }
 
-  async update(session: InterviewSession, activeSince: string | null) {
+  async update(session: InterviewSession, activeSince: string | null, _lease?: OperationLease, evaluation?: Evaluation) {
     const record = sessions.get(session.id)
-    if (record) Object.assign(record, { session: structuredClone(session), activeSince })
+    if (record) Object.assign(record, { session: structuredClone(session), activeSince, ...(evaluation ? { evaluation: structuredClone(evaluation) } : {}) })
   }
 
   async saveQuestion(id: string, question: Question) {
@@ -52,16 +56,43 @@ export class DemoRepository implements InterviewRepository {
 
   async remove(id: string) { return sessions.delete(id) }
 
-  async readHistory() {
-    return [...sessions.values()].map(({ session, evaluation }) => structuredClone({
+  private historyEntries() {
+    return [...sessions.values()].map(({ session, evaluation }) => ({
       item: { session, score: evaluation?.status === 'completed' ? evaluation.overallScore : null }, evaluation,
     }))
+  }
+
+  async readHistoryPage({ page, pageSize, sort, cursor }: HistoryPageOptions) {
+    const direction = sort === 'newest' ? 1 : -1
+    const items = this.historyEntries().map(({ item }) => item).sort((a, b) => direction * compareHistory(a, b))
+    const total = items.length
+    const offset = (page - 1) * pageSize
+    if (!cursor && offset > historyOffsetLimit && offset < total) {
+      throw new ApiError(400, 'history_cursor_required', 'Use the previous page’s continuation to open this part of interview history.')
+    }
+    const remaining = cursor ? items.filter(({ session }) => direction * (
+      cursor.startedAt.localeCompare(session.startedAt) || cursor.id.localeCompare(session.id)
+    ) > 0) : items.slice(offset)
+    const visible = remaining.slice(0, pageSize)
+    const last = visible.at(-1)?.session
+    const nextCursor = remaining.length > pageSize && last ? encodeHistoryCursor(last, sort) : undefined
+    return { items: structuredClone(visible), total, page, pageSize, nextCursor }
+  }
+
+  async readHistory(limit: number, window?: HistoryReadWindow) {
+    const basis = window?.basis ?? 'startedAt'
+    const entries = this.historyEntries().filter(({ item }) => {
+      const date = historyTimestamp(item, basis)
+      return (!window?.from || date >= window.from) && (!window?.before || date < window.before)
+    }).sort((a, b) => compareHistory(a.item, b.item, basis))
+    return { entries: structuredClone(entries.slice(0, limit)), truncated: entries.length > limit }
   }
 
   async reserveInterview() { return false }
   reserveAI(): AIQuota { return { reserve: async () => ({ status: 'session-limit' }), finish: async () => undefined } }
   async evaluationQuota(): Promise<AIQuotaDecision> { return { status: 'session-limit' } }
   async getUsage() { return { interviewsUsed: 0, requestsUsed: 0 } }
+  async assertActive() {}
 
   async rateLimit(key: string, max: number, seconds: number) {
     const current = limits.get(key)

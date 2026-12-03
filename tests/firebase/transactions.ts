@@ -4,7 +4,7 @@ import { FieldValue, type Firestore } from 'firebase-admin/firestore'
 import { interviewConfigSchema, type InterviewSession, type Question } from '../../shared/contracts.ts'
 import { FirestoreRepository } from '../../server/firestoreRepository.ts'
 import { ApiError } from '../../server/http.ts'
-import type { OperationLease } from '../../server/persistence.ts'
+import { decodeHistoryCursor, type OperationLease } from '../../server/persistence.ts'
 import { planQuestions } from '../../server/questions.ts'
 
 async function claim(repo: FirestoreRepository, key: string, id: string, type: 'session_mutex' | 'start'): Promise<OperationLease> {
@@ -97,6 +97,26 @@ export async function verifyFirestoreTransactions(db: Firestore) {
     assert.deepEqual(await winningUser.evaluationQuota(winningSession.id, expandedLimits), { status: 'session-limit' })
 
     await first.create(starts[1], startB)
+    const stable = { startedAt: '2026-12-03T08:00:00.000Z', completedAt: '2026-12-04T08:00:00.000Z' }
+    await db.doc(`users/${uidA}/interviews/${starts[0].id}`).update({ 'session.startedAt': stable.startedAt, 'session.completedAt': stable.completedAt })
+    await db.doc(`users/${uidA}/interviews/${starts[1].id}`).update({ 'session.startedAt': stable.startedAt })
+    const latest = await first.readHistoryPage({ page: 1, pageSize: 1, sort: 'newest' })
+    assert.equal(latest.total, 2)
+    assert.equal(latest.items.length, 1)
+    assert.ok(latest.nextCursor)
+    const cursor = decodeHistoryCursor(latest.nextCursor, 'newest')
+    assert.ok(cursor)
+    const nextPage = await first.readHistoryPage({ page: 2, pageSize: 1, sort: 'newest', cursor })
+    assert.equal(nextPage.total, 2)
+    assert.equal(nextPage.nextCursor, undefined)
+    assert.deepEqual([...latest.items, ...nextPage.items].map(({ session: record }) => record.id), [starts[0].id, starts[1].id].sort().reverse())
+    assert.equal((await first.readHistory(1)).truncated, true)
+    const dateWindow = { from: '2026-12-04T00:00:00.000Z', before: '2026-12-05T00:00:00.000Z' }
+    const narrowed = await first.readHistory(1, { ...dateWindow, basis: 'completion' })
+    assert.equal(narrowed.truncated, false)
+    assert.deepEqual(narrowed.entries.map(({ item }) => item.session.id), [starts[0].id])
+    assert.deepEqual(await first.readHistory(1, { ...dateWindow, basis: 'startedAt' }), { entries: [], truncated: false })
+
     const legacyId = starts[1].id
     await db.doc(`users/${uidA}/interviews/${legacyId}`).update({
       aiRequestCount: 1, aiQuestionRequestCount: FieldValue.delete(), aiEvaluationRequestCount: FieldValue.delete(),

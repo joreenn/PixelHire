@@ -5,7 +5,7 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import type { AnswerInput, InterviewDetail, Question } from '../../shared/contracts'
-import { api } from '../lib/api'
+import { api, ApiError } from '../lib/api'
 import { CameraPreview } from './DeviceTest'
 import { characterNames, InterviewerAvatar, preloadAvatar } from './InterviewerAvatar'
 import { useAudioActivity, useMediaDevice } from './media'
@@ -15,6 +15,8 @@ import './room.css'
 
 type Action = 'answer' | 'skip' | 'pause' | 'resume' | 'complete'
 type Operation = { action: Action; key: string; body?: unknown }
+const staleAnswerCodes = new Set(['already_answered', 'question_changed', 'interview_inactive'])
+const maxAnswerLength = 5_000
 
 function createOperation(action: Action, body?: unknown): Operation {
   return { action, body, key: crypto.randomUUID() }
@@ -26,19 +28,23 @@ function useClock(running: boolean, initialSeconds: number) {
   const started = useRef<number | null>(null)
   useEffect(() => {
     if (!running) return
-    const now = Date.now()
-    started.current = now
-    const sync = () => setSeconds(Math.floor(accumulated.current + (Date.now() - now) / 1_000))
+    started.current = Date.now()
+    const sync = () => setSeconds(Math.floor(accumulated.current + (Date.now() - (started.current ?? Date.now())) / 1_000))
     sync()
     const timer = window.setInterval(sync, 500)
     return () => {
-      accumulated.current += (Date.now() - now) / 1_000
+      if (started.current !== null) accumulated.current += (Date.now() - started.current) / 1_000
       started.current = null
       window.clearInterval(timer)
     }
   }, [running])
+  const reset = useCallback(() => {
+    accumulated.current = 0
+    if (started.current !== null) started.current = Date.now()
+    setSeconds(0)
+  }, [])
   const elapsed = useCallback(() => Math.floor(accumulated.current + (started.current === null ? 0 : (Date.now() - started.current) / 1_000)), [])
-  return { seconds, elapsed }
+  return { seconds, elapsed, reset }
 }
 
 function RoomControl({ label, text, children, onClick, disabled, pressed, danger }: {
@@ -88,12 +94,14 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const [autoCancelled, setAutoCancelled] = useState(false)
   const [voiceCaptured, setVoiceCaptured] = useState(false)
   const [refresh, setRefresh] = useState(0)
+  const [recoveredDraft, setRecoveredDraft] = useState('')
   const typed = useRef(false)
   const micWanted = useRef(false)
   const cameraWasRequested = useRef(false)
   const requestScope = useRef<AbortController | null>(null)
   const inFlight = useRef(false)
   const failed = useRef<Operation | undefined>(undefined)
+  const reconciling = useRef<{ questionId: string; draft: string } | undefined>(undefined)
   const utteranceCycle = useRef(0)
 
   const move = useCallback((to: RoomPhase) => {
@@ -104,11 +112,16 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   }, [])
   const updateVoiceAnswer = useCallback((text: string) => {
     setVoiceCaptured(true)
-    setAnswer((previous) => [previous.trim(), text].filter(Boolean).join(' ').slice(0, 5_000))
+    setAnswer((previous) => [previous.trim(), text].filter(Boolean).join(' ').slice(0, maxAnswerLength))
   }, [])
-  const { start: startRecognition, stop: stopRecognition, ...recognition } = useSpeechRecognition(updateVoiceAnswer)
-  const { speak, cancel: cancelSpeech, ...speech } = useSpeechSynthesis()
   const { start: startMic, stop: stopMic, ...mic } = useMediaDevice('microphone')
+  const releaseMicrophone = useCallback(() => {
+    micWanted.current = false
+    stopMic()
+  }, [stopMic])
+  const { start: startRecognition, stop: stopRecognition, resetTiming, speechDuration, ...recognition } =
+    useSpeechRecognition(updateVoiceAnswer, releaseMicrophone)
+  const { speak, cancel: cancelSpeech, ...speech } = useSpeechSynthesis()
   const { start: startCamera, stop: stopCamera, ...camera } = useMediaDevice('camera')
   const { level, available: audioMeterAvailable } = useAudioActivity(mic.stream)
   const question = currentQuestion(detail)
@@ -119,6 +132,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const subtitles = subtitlesOverride ?? detail?.session.config.devices.subtitles ?? true
   const timed = Boolean(detail && !['IDLE', 'INITIALIZING', 'PRELOADING_ASSETS', 'PAUSED', 'ERROR', 'COMPLETING', 'COMPLETED'].includes(phase))
   const wholeClock = useClock(timed, 0)
+  const resetClock = wholeClock.reset
   const [answerStarted, setAnswerStarted] = useState<number | null>(null)
   const [answerBase, setAnswerBase] = useState(0)
   const [answerDisplay, setAnswerDisplay] = useState(0)
@@ -126,17 +140,24 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
 
   const pauseAnswerClock = () => {
     if (answerStarted === null) return
-    setAnswerBase((previous) => previous + Math.floor((Date.now() - answerStarted) / 1_000))
+    const elapsed = (Date.now() - answerStarted) / 1_000
+    setAnswerBase((previous) => previous + elapsed)
     setAnswerStarted(null)
   }
 
   useEffect(() => {
-    if (answerStarted === null) { setAnswerDisplay(answerBase); return }
-    const update = () => setAnswerDisplay(answerBase + Math.floor((Date.now() - answerStarted) / 1_000))
+    if (answerStarted === null) { setAnswerDisplay(Math.floor(answerBase)); return }
+    const update = () => setAnswerDisplay(Math.floor(answerBase + (Date.now() - answerStarted) / 1_000))
     update()
     const timer = window.setInterval(update, 500)
     return () => window.clearInterval(timer)
   }, [answerStarted, answerBase])
+
+  useEffect(() => {
+    if (mic.stream || !micWanted.current) return
+    micWanted.current = false
+    void stopRecognition()
+  }, [mic.stream, stopRecognition])
 
   const clearAnswer = useCallback(() => {
     setAnswer('')
@@ -146,7 +167,8 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     setAutoCancelled(false)
     setCountdown(null)
     typed.current = false
-  }, [])
+    resetTiming()
+  }, [resetTiming])
 
   const enterListening = useCallback((record: InterviewDetail) => {
     if (!move('LISTENING')) return
@@ -208,8 +230,16 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           return
         }
         setDetail(record)
+        resetClock()
         setBaseDuration(record.session.durationSeconds)
         const next = currentQuestion(record)
+        const recovery = reconciling.current
+        if (recovery && (next ? next.id !== recovery.questionId : record.answers.some(item => item.questionId === recovery.questionId))) {
+          clearAnswer()
+          setRecoveredDraft(recovery.draft)
+          setMessage('Saved progress changed. You can continue from the current question.')
+        }
+        reconciling.current = undefined
         if (record.session.status === 'paused') { move('PAUSED'); return }
         if (initialCamera && record.session.config.devices.camera && !cameraWasRequested.current) {
           cameraWasRequested.current = true
@@ -233,11 +263,10 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
       interruptSpeech()
       micWanted.current = false
     }
-  }, [endpoint, initialCamera, interruptSpeech, move, navigate, playQuestion, refresh, results, startCamera])
+  }, [clearAnswer, endpoint, initialCamera, interruptSpeech, move, navigate, playQuestion, refresh, resetClock, results, startCamera])
 
   const stopDevices = () => {
-    micWanted.current = false
-    stopMic()
+    releaseMicrophone()
     stopCamera()
   }
 
@@ -305,9 +334,27 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     } catch (error) {
       if (signal.aborted) return
       interruptSpeech()
+      const updatingAnswer = operation.action === 'answer' || operation.action === 'skip'
+      if (updatingAnswer && error instanceof ApiError && [400, 413, 422].includes(error.status)) {
+        failed.current = undefined
+        releaseMicrophone()
+        setAutoCancelled(true)
+        setMessage(error.message)
+        enterListening(snapshot)
+        return
+      }
       stopDevices()
-      failed.current = operation
       move('ERROR')
+      if (updatingAnswer && question && error instanceof ApiError &&
+        ([401, 403, 404, 410].includes(error.status) || (error.status === 409 && staleAnswerCodes.has(error.code ?? '')))) {
+        failed.current = undefined
+        reconciling.current = { questionId: question.id, draft: answer }
+        setAutoCancelled(true)
+        setDetail(undefined)
+        setRefresh(previous => previous + 1)
+        return
+      }
+      failed.current = operation
       setMessage(error instanceof Error ? error.message : 'The connection was interrupted. Retry to continue.')
     } finally {
       if (!signal.aborted) inFlight.current = false
@@ -316,10 +363,13 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
 
   const submit = (skip = false) => {
     if (!detail || !question || !canAnswer || !skip && (!answer.trim() || recognition.interim)) return
-    const durationSeconds = Math.min(7_200, answerBase + (answerStarted === null ? 0 : Math.floor((Date.now() - answerStarted) / 1_000)))
+    const elapsed = answerStarted === null ? 0 : (Date.now() - answerStarted) / 1_000
+    const durationSeconds = Math.min(7_200, Math.floor(answerBase + elapsed))
     const method: AnswerInput['method'] = voiceCaptured ? typed.current ? 'mixed' : 'voice' : 'text'
+    const measured = method === 'voice' && answer.length < maxAnswerLength ? speechDuration() : undefined
+    const measuredSpeech = measured !== undefined && measured <= durationSeconds ? { speechDurationSeconds: measured } : {}
     const common = { questionId: question.id, durationSeconds }
-    void run(createOperation(skip ? 'skip' : 'answer', skip ? common : { ...common, text: answer, method }), detail)
+    void run(createOperation(skip ? 'skip' : 'answer', skip ? common : { ...common, text: answer, method, ...measuredSpeech }), detail)
   }
 
   const submitCurrent = useRef(submit)
@@ -343,8 +393,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
 
   const toggleMic = async () => {
     if (mic.stream || mic.pending) {
-      micWanted.current = false
-      stopMic()
+      releaseMicrophone()
       await stopRecognition()
       return
     }
@@ -393,7 +442,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
       </header>
 
       {warning && (
-        <div className="ph-room-notice" role={phase === 'ERROR' ? 'alert' : 'status'}>
+        <div className="ph-room-notice" role={phase === 'ERROR' || message ? 'alert' : 'status'}>
           {warning}
           {phase === 'ERROR' && <button type="button" className="ph-secondary" onClick={retry}>Try again</button>}
         </div>
@@ -444,12 +493,16 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           </div>
           <div className="ph-answer-content">
             <label htmlFor="ph-answer-field">Answer transcript</label>
-            <textarea id="ph-answer-field" value={answer} maxLength={5000} readOnly={!canAnswer || !question} rows={8}
+            <textarea id="ph-answer-field" value={answer} maxLength={maxAnswerLength} readOnly={!canAnswer || !question} rows={8}
               placeholder="Your answer will appear here. You can also type it yourself."
               onFocus={() => { if (phase === 'LISTENING') move('ANSWER_REVIEW') }}
               onChange={(event) => { typed.current = true; setAnswer(event.target.value) }} aria-describedby="ph-answer-hint" />
             {recognition.interim && <p className="ph-interim" aria-live="off"><em>{recognition.interim}</em></p>}
             <div className="ph-answer-meta"><span id="ph-answer-hint">{recognition.interim ? 'Listening for the rest of your answer…' : 'Review your answer before submitting.'}</span><span>{answer.length.toLocaleString()} / 5,000</span></div>
+            {recoveredDraft && <details className="ph-recovered-draft">
+              <summary>Draft from the previous question</summary>
+              <p>{recoveredDraft}</p>
+            </details>}
             <div className="ph-audio-row">
               <span className="ph-audio-meter" role="img" data-active={Boolean(mic.stream) || undefined} aria-label={mic.stream ? !audioMeterAvailable ? 'Microphone active' : quiet ? 'Microphone quiet' : 'Sound detected' : 'Microphone muted'}>
                 {Array.from({ length: 13 }, (_, index) => <i key={index} style={{ height: `${6 + (index % 4) * 2 + Math.max(0, level * 22 - Math.abs(index - 6) * 2)}px` }} />)}

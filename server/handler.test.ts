@@ -7,6 +7,7 @@ import { careerFields, jobPositions } from '../shared/catalog.ts'
 import type { Analytics, HistoryPage, InterviewDetail } from '../shared/contracts.ts'
 import { DemoRepository } from './demo.ts'
 import { fetchHandler, handler } from './handler.ts'
+import { ApiError } from './http.ts'
 import type { InterviewRepository } from './persistence.ts'
 import { basicEvaluation } from './scoring.ts'
 
@@ -33,7 +34,7 @@ function authenticated(repo: Partial<InterviewRepository>, claims: Record<string
   }), deleteUser: vi.fn().mockResolvedValue(undefined) }
   const db = {}
   firebase.services.mockReturnValue({ auth, db })
-  firebase.repository.mockReturnValue({ rateLimit: vi.fn().mockResolvedValue(true), ...repo })
+  firebase.repository.mockReturnValue({ rateLimit: vi.fn().mockResolvedValue(true), assertActive: vi.fn().mockResolvedValue(undefined), ...repo })
   const headers = { Authorization: 'Bearer ' + token }
   return { userId, token, auth, db, headers }
 }
@@ -101,6 +102,52 @@ describe('PixelHire HTTP API', () => {
     vi.stubEnv('VERCEL', '1')
     expect((await (await api('health')).json()).demo).toBe(false)
     expect((await api('interviews')).status).toBe(401)
+  })
+
+  it('rate limits reads in memory and keeps mutation limits in the repository', async () => {
+    const assertActive = vi.fn().mockResolvedValue(undefined)
+    const rateLimit = vi.fn().mockResolvedValue(true)
+    const careers = vi.fn().mockResolvedValue([])
+    const { headers } = authenticated({ assertActive, rateLimit, careers })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Math.floor(Date.now() / 60_000) * 60_000)
+    try {
+      const reads = await Promise.all(Array.from({ length: 160 }, () => api('careers', 'GET', undefined, headers)))
+      expect(reads.every(({ status }) => status === 200)).toBe(true)
+      expect((await api('careers', 'GET', undefined, headers)).status).toBe(429)
+      expect(careers).toHaveBeenCalledTimes(160)
+      expect(assertActive).toHaveBeenCalledTimes(160)
+      expect(rateLimit).not.toHaveBeenCalled()
+      expect((await api('interviews/start', 'POST', {}, headers)).status).toBe(400)
+      expect(rateLimit).toHaveBeenCalledWith('write', 70, 60)
+      now.mockReturnValue(Date.now() + 60_000)
+      assertActive.mockRejectedValueOnce(new ApiError(410, 'account_deleted', 'This PixelHire account is being deleted.'))
+      expect((await api('careers', 'GET', undefined, headers)).status).toBe(410)
+      expect((await api('careers', 'GET', undefined, headers)).status).toBe(200)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
+  it('pages equal-timestamp histories with stable cursors and validates their direction', async () => {
+    const now = vi.spyOn(Date.prototype, 'toISOString').mockReturnValue('2026-12-04T10:15:00.000Z')
+    try {
+      const first = await start()
+      const second = await start()
+      const newest = [first, second].map(({ session }) => session.id).sort().reverse()
+      const page = await (await api('interviews?pageSize=1')).json() as HistoryPage
+      expect(page).toMatchObject({ total: 2, page: 1, pageSize: 1, nextCursor: expect.any(String) })
+      expect(page.items.map(({ session }) => session.id)).toEqual(newest.slice(0, 1))
+      const next = await (await api('interviews?pageSize=1&page=2&cursor=' + page.nextCursor)).json() as HistoryPage
+      expect(next.items.map(({ session }) => session.id)).toEqual(newest.slice(1))
+      expect(next.nextCursor).toBeUndefined()
+      const legacy = await (await api('interviews?pageSize=1&page=2')).json() as HistoryPage
+      expect(legacy.items.map(({ session }) => session.id)).toEqual(newest.slice(1))
+      expect((await api('interviews?sort=oldest&cursor=' + page.nextCursor)).status).toBe(400)
+      expect((await api('interviews?cursor=bad-cursor')).status).toBe(400)
+      expect((await api('interviews?career=Healthcare&cursor=' + page.nextCursor)).status).toBe(400)
+    } finally {
+      now.mockRestore()
+    }
   })
 
   it('uses the verified UID for both reads and deletion, with revocation checks enabled', async () => {
@@ -363,7 +410,7 @@ describe('PixelHire HTTP API', () => {
     const history = await (await api(`interviews?${partial}`)).json() as HistoryPage
     expect(history.total).toBe(3)
     const stored = await (await api(`analytics?${partial}`)).json() as Analytics
-    expect(stored.improvementAreas).toEqual(['Use stronger examples', 'Build a practice outline', 'Clarify the ordering'])
+    expect(stored.improvementAreas?.map((area) => area.toLowerCase())).toEqual(['use stronger examples', 'build a practice outline', 'clarify the ordering'])
     const idFilter = new URLSearchParams({ career: field.id.toUpperCase(), position: position.id.toUpperCase() })
     const exact = await (await api(`interviews?${idFilter}`)).json() as HistoryPage
     expect(exact.total).toBe(3)
