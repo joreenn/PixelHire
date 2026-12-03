@@ -38,10 +38,14 @@ const evaluationSchema = z.object({
   })).max(15),
 })
 
-type Purpose = 'question' | 'evaluation'
+export type Purpose = 'question' | 'evaluation'
+export interface AIQuotaLimits { questions: number; evaluation: number; user: number; project: number }
+export type AIQuotaDecision =
+  | { status: 'available' | 'session-limit' }
+  | { status: 'daily-limit'; resetsAt: string }
 
 export interface AIQuota {
-  reserve: (key: string, type: Purpose, model: string) => Promise<boolean>
+  reserve: (key: string, type: Purpose, model: string) => Promise<AIQuotaDecision | { status: 'already-reserved' }>
   finish: (key: string, status: 'success' | 'failed', input: number | null, output: number | null) => Promise<void>
 }
 
@@ -107,7 +111,8 @@ async function ask<T>(
   delete responseSchema.$schema
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     const key = randomUUID()
-    if (!await quota.reserve(key, purpose, model)) return { result: null, reason: 'quota' as const }
+    const reservation = await quota.reserve(key, purpose, model)
+    if (reservation.status !== 'available') return { result: null, reason: reservation.status }
     let generated: Awaited<ReturnType<TextProvider['generate']>> | undefined
     let result: T | null = null
     try {
@@ -117,13 +122,13 @@ async function ask<T>(
     } catch (error) {
       if (error && typeof error === 'object' && 'status' in error && error.status === 429) {
         await quota.finish(key, 'failed', null, null)
-        return { result: null, reason: 'quota' as const }
+        return { result: null, reason: 'provider-retry' as const }
       }
     }
     await quota.finish(key, result ? 'success' : 'failed', generated?.input ?? null, generated?.output ?? null)
     if (result) return { result, reason: null }
   }
-  return { result: null, reason: 'failed' as const }
+  return { result: null, reason: 'provider-retry' as const }
 }
 
 function context(detail: InterviewDetail) {
@@ -168,6 +173,10 @@ export async function generateQuestion(
   } : null
 }
 
+export function hasEvaluationEvidence(detail: InterviewDetail) {
+  return detail.answers.reduce((sum, answer) => sum + (answer.skipped ? 0 : answer.wordCount), 0) >= 15
+}
+
 export async function generateEvaluation(detail: InterviewDetail, settings: ServerConfig, quota: AIQuota, client = provider(settings)): Promise<Evaluation> {
   const { session, questions } = detail
   if (session.config.mode === 'basic') return basicEvaluation(detail, 'unavailable', 'Basic practice includes a transcript and practice statistics.')
@@ -175,7 +184,7 @@ export async function generateEvaluation(detail: InterviewDetail, settings: Serv
 
   const answered = detail.answers.filter((answer) => !answer.skipped)
   if (!answered.length) return basicEvaluation(detail, 'unavailable', 'Submit an answer in an interview to receive feedback.')
-  if (answered.reduce((sum, answer) => sum + answer.wordCount, 0) < 15) {
+  if (!hasEvaluationEvidence(detail)) {
     return basicEvaluation(detail, 'unavailable', 'The submitted answers provide too little evidence for a reliable practice score.')
   }
   const evidence = new Map(answered.map((answer) => [answer.questionId, questions.find((question) => question.id === answer.questionId)]))
@@ -194,7 +203,11 @@ export async function generateEvaluation(detail: InterviewDetail, settings: Serv
       value.professionalCompetencies.every((item) => item.questionIds.every((id) => evidence.get(id)?.competency?.toLowerCase() === item.name.toLowerCase()))
   })
 
-  if (!result) return basicEvaluation(detail, reason === 'failed' ? 'failed' : 'unavailable', 'AI feedback could not be generated just now. Your answers are saved and you can retry.')
+  if (!result) {
+    if (reason === 'session-limit') return basicEvaluation(detail, 'unavailable', 'This interview has used all of its AI evaluation attempts. Your answers are saved.')
+    if (reason === 'daily-limit') return basicEvaluation(detail, 'unavailable', 'PixelHire’s daily AI limit has been reached. Your answers are saved.')
+    return basicEvaluation(detail, 'failed', 'AI feedback could not be generated. Your answers are saved.')
+  }
   if (!answered.some((answer) => ['technical', 'situational'].includes(evidence.get(answer.questionId)?.category || ''))) {
     result.categoryScores.knowledge = null
   }

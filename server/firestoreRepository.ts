@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { DocumentReference, Firestore, QueryDocumentSnapshot, Transaction } from 'firebase-admin/firestore'
+import type { DocumentReference, DocumentSnapshot, Firestore, QueryDocumentSnapshot, Transaction } from 'firebase-admin/firestore'
 import { defaultProfile, defaultSettings, profileSchema, settingsSchema, type Profile, type Settings } from '../shared/account.ts'
 import type { Answer, BankQuestion, CareerField, Evaluation, InterviewConfig, InterviewSession, JobPosition, Question } from '../shared/contracts.ts'
-import type { AIQuota } from './gemini.ts'
+import type { AIQuota, AIQuotaDecision, AIQuotaLimits, Purpose } from './gemini.ts'
 import { ApiError } from './http.ts'
 import type { EvaluationSummary, HistoryEntry, InterviewRepository, OperationClaim, OperationLease, StoredDetail } from './persistence.ts'
 
@@ -31,7 +31,9 @@ type SessionRecord = {
   evaluation: Evaluation | null
   activeSince: string | null
   startKey: string
-  aiRequestCount: number
+  aiRequestCount?: number
+  aiQuestionRequestCount?: number
+  aiEvaluationRequestCount?: number
   model: string | null
 }
 
@@ -39,6 +41,20 @@ const fields = ['session', 'evaluation.status', 'evaluation.overallScore', 'eval
   'evaluation.professionalCompetencies', 'evaluation.recommendedStudyTopics', 'evaluation.improvementAreas']
 const utcDay = () => new Date().toISOString().slice(0, 10)
 const keyHash = (key: string) => createHash('sha256').update(key).digest('hex')
+const quotaCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+
+function quotaDecision(
+  day: string, sessionCount: number, sessionLimit: number, limits: AIQuotaLimits,
+  user: DocumentSnapshot, project: DocumentSnapshot,
+): AIQuotaDecision {
+  if (sessionCount >= sessionLimit) return { status: 'session-limit' }
+  if (quotaCount(user.get('requests')) >= limits.user || quotaCount(project.get('requests')) >= limits.project) {
+    const resetsAt = new Date(`${day}T00:00:00Z`)
+    resetsAt.setUTCDate(resetsAt.getUTCDate() + 1)
+    return { status: 'daily-limit', resetsAt: resetsAt.toISOString() }
+  }
+  return { status: 'available' }
+}
 
 function cleanSession(session: InterviewSession): InterviewSession {
   const { config } = session
@@ -169,7 +185,7 @@ export class FirestoreRepository implements InterviewRepository {
       this.assertLease(operation.data() as OperationRecord | undefined, session.id, lease, 'start')
       if (saved.exists) return
       const data: SessionRecord = { session: cleanSession(session), questions: [], answers: [], evaluation: null,
-        activeSince: session.startedAt, startKey: lease.key, aiRequestCount: 0, model: null }
+        activeSince: session.startedAt, startKey: lease.key, aiQuestionRequestCount: 0, aiEvaluationRequestCount: 0, model: null }
       tx.create(ref, data)
     })
   }
@@ -258,7 +274,31 @@ export class FirestoreRepository implements InterviewRepository {
     })
   }
 
-  reserveAI(id: string, limits: { session: number; user: number; project: number }, lease: OperationLease): AIQuota {
+  private async sessionAICounts(id: string, row: DocumentSnapshot, tx?: Transaction) {
+    const saved = row.data() as SessionRecord | undefined
+    if (!saved) missingInterview()
+    if (saved.aiQuestionRequestCount !== undefined && saved.aiEvaluationRequestCount !== undefined) {
+      return { question: quotaCount(saved.aiQuestionRequestCount), evaluation: quotaCount(saved.aiEvaluationRequestCount) }
+    }
+    const legacyTotal = quotaCount(saved.aiRequestCount)
+    if (!legacyTotal) return { question: 0, evaluation: 0 }
+    // Legacy sessions used one counter. Existing request metadata can split it without scanning transcripts.
+    const logs = this.user.collection('aiRequests').where('sessionId', '==', id).select('type').limit(Math.min(legacyTotal, 100))
+    const { docs } = await (tx ? tx.get(logs) : logs.get())
+    const evaluation = docs.filter((doc) => doc.get('type') === 'evaluation').length
+    return { question: legacyTotal - evaluation, evaluation }
+  }
+
+  async evaluationQuota(id: string, limits: AIQuotaLimits) {
+    const day = utcDay()
+    return storage(async () => {
+      const [stored, used, project] = await this.db.getAll(this.sessionRef(id), this.document('dailyUsage', day), this.db.collection(projectUsageCollection).doc(day))
+      const counts = await this.sessionAICounts(id, stored)
+      return quotaDecision(day, counts.evaluation, limits.evaluation, limits, used, project)
+    })
+  }
+
+  reserveAI(id: string, limits: AIQuotaLimits, lease: OperationLease): AIQuota {
     return {
       reserve: (key, type, model) => this.transaction(async (tx) => {
         const day = utcDay()
@@ -270,16 +310,17 @@ export class FirestoreRepository implements InterviewRepository {
         activeUser(user.data())
         this.assertLease(lock.data() as OperationRecord | undefined, id, lease)
         if (!stored.exists) missingInterview()
-        if (previous.exists) return false
-        const sessionCount = stored.get('aiRequestCount') as number
-        const userCount = (used.get('requests') as number | undefined) ?? 0
-        const projectCount = (project.get('requests') as number | undefined) ?? 0
-        if (sessionCount >= limits.session || userCount >= limits.user || projectCount >= limits.project) return false
-        tx.update(session, { aiRequestCount: sessionCount + 1 })
-        tx.set(userUsage, { requests: userCount + 1 }, { merge: true })
-        tx.set(projectUsage, { requests: projectCount + 1 }, { merge: true })
+        if (previous.exists) return { status: 'already-reserved' }
+        const counts = await this.sessionAICounts(id, stored, tx)
+        const sessionLimit = type === 'question' ? limits.questions : limits.evaluation
+        const decision = quotaDecision(day, counts[type], sessionLimit, limits, used, project)
+        if (decision.status !== 'available') return decision
+        const next = (purpose: Purpose) => counts[purpose] + (type === purpose ? 1 : 0)
+        tx.update(session, { aiQuestionRequestCount: next('question'), aiEvaluationRequestCount: next('evaluation') })
+        tx.set(userUsage, { requests: quotaCount(used.get('requests')) + 1 }, { merge: true })
+        tx.set(projectUsage, { requests: quotaCount(project.get('requests')) + 1 }, { merge: true })
         tx.create(request, { sessionId: id, type, model, day, status: 'reserved', input: null, output: null })
-        return true
+        return { status: 'available' }
       }),
       finish: async (key, status, input, output) => {
         try {

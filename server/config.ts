@@ -41,20 +41,17 @@ function emulatorsEnabled() {
 export function config() {
   const firebaseEmulators = emulatorsEnabled()
   const demo = process.env.PIXELHIRE_DEMO === 'true' && localRuntime()
-  const geminiKey = process.env.GEMINI_API_KEY?.trim() || ''
-  const geminiModel = process.env.GEMINI_MODEL?.trim() || ''
-  const gemini = !demo && !firebaseEmulators && geminiKey && /^[a-zA-Z0-9][a-zA-Z0-9.-]{1,99}$/.test(geminiModel)
-    ? { key: geminiKey, model: geminiModel }
-    : null
 
   return {
     demo,
     firebaseEmulators,
-    gemini,
+    // This release serves a mixed-age audience. Old environment settings must never enable Gemini.
+    gemini: null as { key: string; model: string } | null,
     interviewsPerDay: limit('MAX_DAILY_INTERVIEWS_PER_USER', 3, 1, 100),
     maxQuestions: limit('MAX_QUESTIONS_PER_INTERVIEW', 15, 5, 15),
     maxAnswerCharacters: limit('MAX_ANSWER_CHARACTERS', 5000, 1, 5000),
     aiPerSession: limit('MAX_AI_REQUESTS_PER_SESSION', 16, 1, 100),
+    aiEvaluationPerSession: limit('MAX_AI_EVALUATION_REQUESTS_PER_SESSION', 3, 1, 10),
     aiPerUser: limit('MAX_DAILY_AI_REQUESTS_PER_USER', 40, 1, 300),
     aiPerProject: limit('MAX_DAILY_PROJECT_AI_REQUESTS', 100, 1, 10000),
     aiTimeout: limit('AI_REQUEST_TIMEOUT_MS', 10000, 100, 20000),

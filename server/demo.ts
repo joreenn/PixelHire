@@ -3,6 +3,7 @@ import { defaultProfile, defaultSettings, type Profile, type Settings } from '..
 import { careerFields, jobPositions } from '../shared/catalog.ts'
 import { questionBank } from '../shared/questionBank.ts'
 import type { Answer, Evaluation, InterviewSession, Question } from '../shared/contracts.ts'
+import type { AIQuota, AIQuotaDecision } from './gemini.ts'
 import type { InterviewRepository, OperationClaim, StoredDetail } from './persistence.ts'
 
 const sessions = new Map<string, StoredDetail>()
@@ -58,7 +59,8 @@ export class DemoRepository implements InterviewRepository {
   }
 
   async reserveInterview() { return false }
-  reserveAI() { return { reserve: async () => false, finish: async () => undefined } }
+  reserveAI(): AIQuota { return { reserve: async () => ({ status: 'session-limit' }), finish: async () => undefined } }
+  async evaluationQuota(): Promise<AIQuotaDecision> { return { status: 'session-limit' } }
   async getUsage() { return { interviewsUsed: 0, requestsUsed: 0 } }
 
   async rateLimit(key: string, max: number, seconds: number) {

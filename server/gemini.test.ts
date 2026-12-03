@@ -12,7 +12,7 @@ const email = 'private.user@example.net'
 const competency = 'Laboratory quality control'
 
 function mockQuota(allowed = true): AIQuota {
-  return { reserve: vi.fn(async () => allowed), finish: vi.fn(async () => undefined) }
+  return { reserve: vi.fn(async () => ({ status: allowed ? 'available' as const : 'session-limit' as const })), finish: vi.fn(async () => undefined) }
 }
 
 function detail(): InterviewDetail {
@@ -117,6 +117,23 @@ describe('career-aware generation', () => {
 })
 
 describe('validated interview evaluation', () => {
+  it.each([['session-limit', 'all of its AI evaluation attempts'], ['daily-limit', 'daily AI limit']] as const)('distinguishes %s from provider errors', async (status, message) => {
+    const generate = vi.fn()
+    const quota: AIQuota = { ...mockQuota(), reserve: vi.fn().mockResolvedValue({ status, ...(status === 'daily-limit' && { resetsAt: '2026-12-04T00:00:00.000Z' }) }) }
+    const result = await generateEvaluation(detail(), settings, quota, { generate })
+    expect(generate).not.toHaveBeenCalled()
+    expect(result.summary).toContain(message)
+    expect(result.status).toBe('unavailable')
+  })
+
+  it('reports a provider limit as retryable feedback failure without claiming a daily reset', async () => {
+    const quota = mockQuota()
+    const generate = vi.fn().mockRejectedValue({ status: 429 })
+    const result = await generateEvaluation(detail(), settings, quota, { generate })
+    expect(result).toMatchObject({ status: 'failed', overallScore: null })
+    expect(generate).toHaveBeenCalledOnce()
+    expect(quota.finish).toHaveBeenCalledWith(expect.any(String), 'failed', null, null)
+  })
   it('normalizes the documented score weights and leaves missing categories out', () => {
     expect(weightedScore(evaluation.categoryScores)).toEqual({ coverage: ['relevance', 'knowledge', 'communication', 'completeness'], overallScore: 82 })
     expect(weightedScore({ relevance: 90, knowledge: null, communication: null, completeness: null, structure: null }).overallScore).toBeNull()

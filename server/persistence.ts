@@ -3,7 +3,7 @@ import type {
   Answer, BankQuestion, CareerField, Evaluation, HistoryItem, InterviewConfig,
   InterviewDetail, InterviewSession, JobPosition, Question,
 } from '../shared/contracts.ts'
-import type { AIQuota } from './gemini.ts'
+import type { AIQuota, AIQuotaDecision, AIQuotaLimits } from './gemini.ts'
 
 export interface StoredDetail extends InterviewDetail {
   activeSince: string | null
@@ -34,7 +34,8 @@ export interface InterviewRepository {
   remove(id: string, lease: OperationLease): Promise<boolean>
   readHistory(): Promise<HistoryEntry[]>
   reserveInterview(id: string, limit: number, lease: OperationLease): Promise<boolean>
-  reserveAI(id: string, limits: { session: number; user: number; project: number }, lease: OperationLease): AIQuota
+  reserveAI(id: string, limits: AIQuotaLimits, lease: OperationLease): AIQuota
+  evaluationQuota(id: string, limits: AIQuotaLimits): Promise<AIQuotaDecision>
   getUsage(): Promise<{ interviewsUsed: number; requestsUsed: number }>
   rateLimit(bucket: string, limit: number, seconds: number): Promise<boolean>
   claim(key: string, id: string | null, type: string, fingerprint: string): Promise<OperationClaim>

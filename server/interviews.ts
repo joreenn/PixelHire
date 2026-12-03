@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { AnswerInput, InterviewConfig, InterviewDetail, InterviewSession, Usage } from '../shared/contracts.ts'
+import type { AnswerInput, EvaluationAvailability, InterviewConfig, InterviewDetail, InterviewSession, Usage } from '../shared/contracts.ts'
 import type { ServerConfig } from './config.ts'
-import { generateEvaluation, generateQuestion } from './gemini.ts'
+import { generateEvaluation, generateQuestion, hasEvaluationEvidence } from './gemini.ts'
 import { ApiError } from './http.ts'
 import type { InterviewRepository, OperationLease, StoredDetail } from './persistence.ts'
 import { fallbackQuestion, planQuestions } from './questions.ts'
@@ -41,7 +41,7 @@ export class Interviews {
     const { activeSince, ...detail } = await this.stored(id)
     const question = detail.questions.find((item) => item.number === detail.session.currentQuestionNumber)
     const config = detail.session.config
-    if (config.mode === 'ai' && !this.settings.gemini) {
+    if (open(detail.session) && config.mode === 'ai' && !this.settings.gemini) {
       detail.notice = 'AI is unavailable right now. You can continue with question-bank practice.'
     } else if (open(detail.session) && config.mode === 'ai' && question?.source === 'bank' && question.category !== 'general') {
       detail.notice = 'This question comes from the question bank because an AI question was unavailable.'
@@ -50,11 +50,27 @@ export class Interviews {
       detail.notice = 'The question bank uses general practice questions for custom positions.'
     }
     detail.session.durationSeconds += elapsed(activeSince)
+    const evaluationAvailability = await this.evaluationAvailability(detail)
+    if (evaluationAvailability) detail.evaluationAvailability = evaluationAvailability
     return detail
   }
 
+  private get quotaLimits() {
+    return { questions: this.settings.aiPerSession, evaluation: this.settings.aiEvaluationPerSession, user: this.settings.aiPerUser, project: this.settings.aiPerProject }
+  }
+
   private quota(id: string, lease: OperationLease) {
-    return this.repo.reserveAI(id, { session: this.settings.aiPerSession, user: this.settings.aiPerUser, project: this.settings.aiPerProject }, lease)
+    return this.repo.reserveAI(id, this.quotaLimits, lease)
+  }
+
+  private async evaluationAvailability(detail: InterviewDetail): Promise<EvaluationAvailability | undefined> {
+    const { session, evaluation } = detail
+    if (open(session) || session.status === 'abandoned' || session.config.mode !== 'ai' || evaluation?.status === 'completed') return
+    if (!this.settings.gemini) return { status: 'disabled' }
+    if (!hasEvaluationEvidence(detail)) return { status: 'insufficient-evidence' }
+    const balance = await this.repo.evaluationQuota(session.id, this.quotaLimits)
+    if (balance.status === 'available' && evaluation?.status === 'failed') return { status: 'provider-retry' }
+    return balance
   }
 
   private async prepare(detail: StoredDetail, lease: OperationLease) {
@@ -113,9 +129,10 @@ export class Interviews {
         if (input.mode === 'ai' && this.settings.gemini && !await this.repo.reserveInterview(id, this.settings.interviewsPerDay, lease)) {
           throw new ApiError(429, 'daily_interview_limit', 'Your daily AI interview limit has been reached. Choose basic practice or try again after midnight UTC.')
         }
+        const config = !this.settings.gemini && input.mode === 'ai' ? { ...input, mode: 'basic' as const, consent: false } : input
         await this.repo.create({
           id, careerField: field?.name || input.customCareer || '', jobPosition: position?.name || input.customPosition || '',
-          competencies: position?.relevantCompetencies || [], config: input, plannedCategories: planQuestions(input),
+          competencies: position?.relevantCompetencies || [], config, plannedCategories: planQuestions(config),
           currentQuestionNumber: 1, status: 'in-progress', startedAt: now(), completedAt: null, durationSeconds: 0,
         }, lease)
         detail = await this.stored(id)
@@ -195,7 +212,11 @@ export class Interviews {
         detail = await this.stored(id)
       }
       if (detail.session.status === 'abandoned') throw new ApiError(409, 'interview_inactive', 'This interview is no longer active.')
-      if ((!detail.evaluation || (retry && detail.evaluation.status !== 'completed')) && (!retry || detail.session.config.mode === 'ai')) {
+      if (retry && detail.evaluation?.status !== 'completed') {
+        const availability = await this.evaluationAvailability(detail)
+        if (availability?.status !== 'available' && availability?.status !== 'provider-retry') return this.detail(id)
+      }
+      if (!detail.evaluation || (retry && detail.evaluation.status !== 'completed')) {
         const evaluation = await generateEvaluation(detail, this.settings, this.quota(id, lease))
         await this.repo.saveEvaluation(id, evaluation, evaluation.source === 'gemini' ? this.settings.gemini?.model || null : null, lease)
         detail.evaluation = evaluation

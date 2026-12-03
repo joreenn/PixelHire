@@ -150,11 +150,16 @@ export interface Evaluation {
   scoringVersion: string
 }
 
+export type EvaluationAvailability =
+  | { status: 'daily-limit'; resetsAt: string }
+  | { status: 'available' | 'disabled' | 'session-limit' | 'provider-retry' | 'insufficient-evidence'; resetsAt?: never }
+
 export interface InterviewDetail {
   session: InterviewSession
   questions: Question[]
   answers: Answer[]
   evaluation: Evaluation | null
+  evaluationAvailability?: EvaluationAvailability
   notice?: string
 }
 

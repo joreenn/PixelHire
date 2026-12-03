@@ -10,8 +10,11 @@ import { fetchHandler, handler } from './handler.ts'
 import type { InterviewRepository } from './persistence.ts'
 import { basicEvaluation } from './scoring.ts'
 
-const firebase = vi.hoisted(() => ({ services: vi.fn(), repository: vi.fn() }))
-vi.mock('./config.ts', async (load) => ({ ...await load<typeof import('./config.ts')>(), firebaseServices: firebase.services }))
+const firebase = vi.hoisted(() => ({ services: vi.fn(), repository: vi.fn(), gemini: null as { key: string; model: string } | null }))
+vi.mock('./config.ts', async (load) => {
+  const actual = await load<typeof import('./config.ts')>()
+  return { ...actual, config: () => ({ ...actual.config(), gemini: firebase.gemini }), firebaseServices: firebase.services }
+})
 vi.mock('./firestoreRepository.ts', () => ({
   FirestoreRepository: class {
     constructor(db: unknown, uid: string) { return firebase.repository(db, uid) }
@@ -64,6 +67,7 @@ async function nodeRequest(path: string, body?: unknown) {
 
 beforeEach(async () => {
   vi.resetAllMocks()
+  firebase.gemini = null
   vi.stubEnv('PIXELHIRE_DEMO', 'true')
   vi.stubEnv('VERCEL', '')
   vi.stubEnv('FIREBASE_AUTH_EMULATOR_HOST', '')
@@ -254,8 +258,7 @@ describe('PixelHire HTTP API', () => {
   })
 
   it('rejects an AI interview when the durable quota denies the reservation', async () => {
-    vi.stubEnv('GEMINI_API_KEY', 'test-only')
-    vi.stubEnv('GEMINI_MODEL', 'test-model')
+    firebase.gemini = { key: 'test-only', model: 'test-model' }
     const repo = {
       claim: vi.fn().mockResolvedValue({ status: 'claimed', lease: randomUUID() }),
       session: vi.fn().mockResolvedValue(null), reserveInterview: vi.fn().mockResolvedValue(false),
@@ -308,6 +311,7 @@ describe('PixelHire HTTP API', () => {
     })
     expect(response.status).toBe(201)
     const started = await response.json() as InterviewDetail
+    expect(started.session.config).toMatchObject({ mode: 'basic', consent: false })
     expect(started.notice).toContain('general practice questions')
     const ended = await (await api(`interviews/${started.session.id}/complete`, 'POST', { early: true })).json() as InterviewDetail
     expect(ended.session.status).toBe('incomplete')
@@ -315,6 +319,28 @@ describe('PixelHire HTTP API', () => {
     expect(ended.questions).toHaveLength(1)
     expect(ended.evaluation?.statistics).toMatchObject({ answered: 0, skipped: 0, total: 5 })
     expect(ended.evaluation?.overallScore).toBeNull()
+    expect(ended.evaluationAvailability).toBeUndefined()
+  })
+
+  it('returns disabled for unfinished historical AI evaluations and preserves existing scored reports', async () => {
+    const repository = new DemoRepository()
+    const started = await start()
+    const session = {
+      ...started.session, status: 'completed-without-evaluation' as const, completedAt: new Date().toISOString(),
+      config: { ...started.session.config, mode: 'ai' as const, consent: true },
+    }
+    await repository.update(session, null)
+    const path = `interviews/${session.id}`
+    expect(await (await api(path)).json()).toMatchObject({ evaluation: null, evaluationAvailability: { status: 'disabled' } })
+    const retry = await api(`${path}/evaluate`, 'POST', {})
+    expect(retry.status).toBe(200)
+    expect(await retry.json()).toMatchObject({ evaluation: null, evaluationAvailability: { status: 'disabled' } })
+
+    const historical = { ...basicEvaluation(started, 'unavailable', ''), source: 'gemini' as const, status: 'completed' as const, overallScore: 82 }
+    await repository.saveEvaluation(session.id, historical)
+    const report = await (await api(path)).json() as InterviewDetail
+    expect(report.evaluation).toEqual(historical)
+    expect(report.evaluationAvailability).toBeUndefined()
   })
 
   it('filters history and analytics by partial names or UUIDs and counts stored improvement areas', async () => {

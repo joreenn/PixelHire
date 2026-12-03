@@ -38,6 +38,24 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllEnvs())
 
+describe('practice configuration', () => {
+  it('keeps Gemini disabled on the hosted runtime with older Gemini settings present', () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('VERCEL', '1')
+    vi.stubEnv('GEMINI_API_KEY', 'unused-test-key')
+    vi.stubEnv('GEMINI_MODEL', 'test-model')
+    expect(config()).toMatchObject({ demo: false, firebaseEmulators: false, gemini: null })
+  })
+
+  it('configures a separate bounded evaluation request allowance', () => {
+    vi.stubEnv('MAX_AI_REQUESTS_PER_SESSION', '16')
+    vi.stubEnv('MAX_AI_EVALUATION_REQUESTS_PER_SESSION', '3')
+    expect(config()).toMatchObject({ aiPerSession: 16, aiEvaluationPerSession: 3 })
+    vi.stubEnv('MAX_AI_EVALUATION_REQUESTS_PER_SESSION', '0')
+    expect(() => config()).toThrow('The server configuration needs attention.')
+  })
+})
+
 describe('Firebase Admin configuration', () => {
   it('requires the hosted service identity and normalizes escaped and actual line breaks', () => {
     vi.stubEnv('FIREBASE_PROJECT_ID', 'pixelhire-app')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import type { Firestore } from 'firebase-admin/firestore'
+import { FieldValue, type Firestore } from 'firebase-admin/firestore'
 import { interviewConfigSchema, type InterviewSession, type Question } from '../../shared/contracts.ts'
 import { FirestoreRepository } from '../../server/firestoreRepository.ts'
 import { ApiError } from '../../server/http.ts'
@@ -67,19 +67,45 @@ export async function verifyFirestoreTransactions(db: Firestore) {
     assert.equal(advanced?.session.currentQuestionNumber, 2, 'Question creation must persist the current question number in the same transaction')
 
     const projectLimit = (Number(originalProject.get('requests')) || 0) + 1
-    const limits = { session: 1, user: 1, project: projectLimit }
+    const limits = { questions: 1, evaluation: 2, user: 1, project: projectLimit }
     const quotaA = first.reserveAI(starts[0].id, limits, lockA)
     const quotaC = second.reserveAI(starts[2].id, limits, lockC)
     const usageKeys = [randomUUID(), randomUUID()]
     const attempts = await Promise.all([quotaA.reserve(usageKeys[0], 'question', 'test'), quotaC.reserve(usageKeys[1], 'question', 'test')])
-    changedProject = attempts.some(Boolean)
-    assert.equal(attempts.filter(Boolean).length, 1)
-    const winningQuota = attempts[0] ? quotaA : quotaC
-    const winningUser = attempts[0] ? first : second
-    await winningQuota.finish(usageKeys[attempts[0] ? 0 : 1], 'success', 12, 6)
-    assert.equal(await winningQuota.reserve(randomUUID(), 'question', 'test'), false)
+    const winner = attempts.findIndex((attempt) => attempt.status === 'available')
+    changedProject = winner >= 0
+    assert.equal(attempts.filter((attempt) => attempt.status === 'available').length, 1)
+    const blocked = attempts[1 - winner]
+    assert.equal(blocked.status, 'daily-limit')
+    const tomorrow = new Date(`${projectDay.id}T00:00:00Z`)
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1)
+    assert.equal(blocked.resetsAt, tomorrow.toISOString())
+    const winningQuota = winner === 0 ? quotaA : quotaC
+    const winningUser = winner === 0 ? first : second
+    await winningQuota.finish(usageKeys[winner], 'success', 12, 6)
+    assert.deepEqual(await winningQuota.reserve(randomUUID(), 'question', 'test'), { status: 'session-limit' })
     assert.equal((await winningUser.getUsage()).requestsUsed, 1)
     assert.equal((await projectDay.get()).get('requests'), projectLimit)
+
+    const winningSession = winner === 0 ? starts[0] : starts[2]
+    const expandedLimits = { ...limits, user: 10, project: projectLimit + 5 }
+    const evaluationQuota = winningUser.reserveAI(winningSession.id, expandedLimits, winner === 0 ? lockA : lockC)
+    assert.deepEqual(await winningUser.evaluationQuota(winningSession.id, expandedLimits), { status: 'available' })
+    assert.deepEqual(await evaluationQuota.reserve(randomUUID(), 'evaluation', 'test'), { status: 'available' })
+    assert.deepEqual(await evaluationQuota.reserve(randomUUID(), 'evaluation', 'test'), { status: 'available' })
+    assert.deepEqual(await evaluationQuota.reserve(randomUUID(), 'evaluation', 'test'), { status: 'session-limit' })
+    assert.deepEqual(await winningUser.evaluationQuota(winningSession.id, expandedLimits), { status: 'session-limit' })
+
+    await first.create(starts[1], startB)
+    const legacyId = starts[1].id
+    await db.doc(`users/${uidA}/interviews/${legacyId}`).update({
+      aiRequestCount: 1, aiQuestionRequestCount: FieldValue.delete(), aiEvaluationRequestCount: FieldValue.delete(),
+    })
+    await db.doc(`users/${uidA}/aiRequests/${randomUUID()}`).set({ sessionId: legacyId, type: 'question' })
+    const legacyLock = await claim(first, `session:${legacyId}`, legacyId, 'session_mutex')
+    const legacyQuota = first.reserveAI(legacyId, expandedLimits, legacyLock)
+    assert.deepEqual(await legacyQuota.reserve(randomUUID(), 'question', 'test'), { status: 'session-limit' })
+    assert.deepEqual(await legacyQuota.reserve(randomUUID(), 'evaluation', 'test'), { status: 'available' })
 
     const lockHash = createHash('sha256').update(lockA.key).digest('hex')
     await db.doc(`users/${uidA}/operations/${lockHash}`).update({ expires: 0 })
