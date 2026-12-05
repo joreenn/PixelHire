@@ -10,6 +10,7 @@ export const interviewers = ['alex', 'sarah'] as const
 export const scoreKeys = ['relevance', 'knowledge', 'communication', 'structure', 'completeness'] as const
 export const statuses = ['in-progress', 'paused', 'completed', 'completed-without-evaluation', 'incomplete', 'abandoned'] as const
 export const questionCounts = [5, 10, 15] as const
+export const historyFilterLengths = { career: 100, position: 100, specialization: 120 } as const
 
 export const devicesSchema = z.object({
   voice: z.boolean().default(true),

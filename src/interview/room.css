@@ -34,6 +34,7 @@
 }
 
 .ph-room-heading { display: flex; min-width: 0; align-items: center; gap: 16px; }
+.ph-room-heading > div { min-width: 0; }
 .ph-room-back {
   display: grid;
   flex: none;
@@ -73,6 +74,7 @@
   font-size: .86rem;
   line-height: 1.5;
 }
+.ph-room-heading p { overflow-wrap: anywhere; }
 
 .ph-capitalize { text-transform: capitalize; }
 .ph-room-progress {
@@ -483,7 +485,7 @@
   .ph-room-back { width: 44px; height: 44px; border-radius: 10px; }
   .ph-room-progress { grid-template-columns: auto; gap: 4px; padding: 8px; font-size: .75rem; }
   .ph-room-progress progress { grid-column: span 1; }
-  .ph-room-heading p { font-size: .76rem; overflow-wrap: anywhere; }
+  .ph-room-heading p { font-size: .76rem; }
   .ph-room-grid { grid-template-columns: minmax(0, 1fr); }
   .ph-stage-scene { min-height: 227px; border-radius: 13px; }
   .ph-stage-frame { inset: 7px; }

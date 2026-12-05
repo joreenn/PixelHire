@@ -114,6 +114,7 @@ afterEach(() => {
   Recognition.active = undefined
   Reflect.deleteProperty(navigator, 'mediaDevices')
   vi.resetAllMocks()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -175,6 +176,78 @@ it('requires a resolved transcript and allows canceling silence-based submission
   await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
   expect(screen.getByRole('textbox')).toHaveValue('One completed sentence. A final point.')
   expect(api).toHaveBeenCalledTimes(1)
+})
+
+it('waits for a fresh visible countdown before submitting a voice answer', async () => {
+  mockAudio()
+  vi.useFakeTimers()
+  let hidden = false
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden)
+  const record = report({ microphone: true, autoSubmit: true })
+  vi.mocked(api).mockResolvedValue(record)
+  await act(async () => { renderRoom() })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start microphone' })) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+  act(() => voiceEvent([['The final transcript.', true]]))
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
+  expect(screen.getByRole('button', { name: 'Cancel auto-submit' })).toBeVisible()
+
+  act(() => {
+    hidden = true
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  expect(screen.queryByRole('button', { name: 'Cancel auto-submit' })).not.toBeInTheDocument()
+  await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+  expect(api).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('textbox')).toHaveValue('The final transcript.')
+
+  act(() => {
+    hidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_800) })
+  expect(screen.queryByRole('button', { name: 'Cancel auto-submit' })).not.toBeInTheDocument()
+  await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+  expect(screen.getByText('Submitting in 3s')).toBeVisible()
+  expect(api).toHaveBeenCalledTimes(1)
+  await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+  expect(api).toHaveBeenLastCalledWith(`${endpoint}/answer`, expect.objectContaining({ method: 'POST' }))
+})
+
+it.each(['button', 'escape'])('closes the native end dialog before unmounting by %s', async dismissal => {
+  const record = report()
+  const showModal = vi.fn(function (this: HTMLDialogElement) { this.open = true })
+  const close = vi.fn(function (this: HTMLDialogElement) { this.open = false })
+  const nativeDialog = HTMLDialogElement.prototype
+  Object.defineProperties(nativeDialog, {
+    showModal: { value: showModal, configurable: true },
+    close: { value: close, configurable: true },
+  })
+  vi.mocked(api).mockResolvedValueOnce(record)
+  try {
+    renderRoom()
+    await screen.findByText(record.questions[0].text)
+    fireEvent.click(screen.getByRole('button', { name: 'End interview' }))
+    const dialog = screen.getByRole('dialog', { name: 'End this interview?' })
+    expect(dialog).toBeVisible()
+    if (dismissal === 'button') fireEvent.click(screen.getByRole('button', { name: 'Keep practicing' }))
+    else fireEvent(dialog, new Event('cancel', { cancelable: true }))
+    expect(dialog).not.toBeInTheDocument()
+    expect(close).toHaveBeenCalledOnce()
+  } finally {
+    cleanup()
+    Reflect.deleteProperty(nativeDialog, 'showModal')
+    Reflect.deleteProperty(nativeDialog, 'close')
+  }
+})
+
+it('lets the server record practice time on pause without sending a duration', async () => {
+  const record = report()
+  vi.mocked(api).mockResolvedValueOnce(record).mockResolvedValueOnce({ ...record, session: { ...record.session, status: 'paused' } })
+  renderRoom()
+  await screen.findByText(record.questions[0].text)
+  fireEvent.click(screen.getByRole('button', { name: 'Pause interview' }))
+  await waitFor(() => expect(api).toHaveBeenLastCalledWith(`${endpoint}/pause`, expect.objectContaining({ method: 'POST', body: undefined })))
 })
 
 it('honors fresh camera opt-in without requesting devices on a recreated history entry', async () => {

@@ -61,7 +61,7 @@ Open [http://127.0.0.1:5173/register](http://127.0.0.1:5173/register) and use a 
 ### Set up a hosted Spark project
 
 1. Create a Firebase project on the **Spark** plan in the Firebase console. Add a Web app and copy its configuration. It supplies the `VITE_FIREBASE_*` variables below. [Add Firebase to a web app](https://firebase.google.com/docs/web/setup)
-2. In **Authentication → Sign-in method**, enable **Email/Password**. Set the password minimum to 12 characters if you configure a project password policy. In **Authentication → Settings → Authorized domains**, add the exact deployment hostname and add `localhost` if you will test hosted Firebase from a local browser. Firebase's hosted email handlers can handle verification and resets. PixelHire also provides `/auth/action` if you explicitly configure a custom action URL in the email templates. [Password sign-in](https://firebase.google.com/docs/auth/web/password-auth) · [Email action handlers](https://firebase.google.com/docs/auth/custom-email-handler)
+2. In **Authentication → Sign-in method**, enable **Email/Password**. Set the password minimum to 12 characters if you configure a project password policy. In **Authentication → Settings → Authorized domains**, add the exact hostname you use to open PixelHire. For the local URLs in this guide, add `127.0.0.1`. If you use `localhost` instead, add `localhost`. Enter hostnames without a scheme, port, or path. In **Authentication → Templates**, use Firebase's default hosted email action handler for email verification, password reset, and email address recovery. If the project has a custom action URL, restore the Firebase default for newly sent emails. [Password sign-in](https://firebase.google.com/docs/auth/web/password-auth) · [Authorized domains for email actions](https://firebase.google.com/docs/auth/web/passing-state-in-email-actions#passing_state_of_a_continue_url_in_email_actions) · [Firebase email action handlers](https://firebase.google.com/docs/auth/custom-email-handler)
 3. Create the default **Cloud Firestore Standard** database. Use the rules and index exemptions in this repository for a dedicated PixelHire database. Install the Firebase CLI, then deploy the database configuration with the exact project ID. [Firestore setup](https://firebase.google.com/docs/firestore/quickstart) · [Index configuration](https://firebase.google.com/docs/reference/firestore/indexes)
 
    ```sh
@@ -79,7 +79,7 @@ Open [http://127.0.0.1:5173/register](http://127.0.0.1:5173/register) and use a 
 | `VITE_FIREBASE_APP_ID` | The Web app identifier from `appId` |
 | `FIREBASE_CLIENT_EMAIL` | Server-only service account `client_email` |
 | `FIREBASE_PRIVATE_KEY` | Server-only service account `private_key`. Supports the PEM text or literal `\\n` newlines. |
-| `APP_URL` | Exact app origin, such as `http://localhost:5173` or the Vercel HTTPS origin |
+| `APP_URL` | Exact app origin, such as `http://127.0.0.1:5173` or the Vercel HTTPS origin |
 | `DEFAULT_TIMEZONE` | Fallback analytics time zone, defaulting to `Asia/Manila` |
 
 5. Seed the reference questions and test a real account. `firebase:seed` reads `.env.local` and writes the reference documents to the Firebase project identified in that file. It leaves existing user records intact. Reopen the app at the authorized local hostname.
@@ -89,7 +89,7 @@ Open [http://127.0.0.1:5173/register](http://127.0.0.1:5173/register) and use a 
    npm run dev
    ```
 
-   Register with a test email address, complete verification, and start a basic interview. Check history after a refresh and test password recovery. The local Firebase emulator and the separate demo can be used without hosted credentials.
+   Open [http://127.0.0.1:5173/register](http://127.0.0.1:5173/register) and register with a test email address. Complete verification on Firebase's hosted page, return to PixelHire, and start a basic interview. Check history after a refresh and test password recovery. The local Firebase emulator and the separate demo can be used without hosted credentials.
 
 ### Update the reference catalog
 

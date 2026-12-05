@@ -8,6 +8,8 @@ The dedicated Firebase project has billing disabled, one Firestore Standard data
 
 Live Chromium verification used a temporary preverified account to sign in, select a career and position from Firestore, start an interview, and recover it after a reload. The temporary account and its records were removed. Actual verification email delivery awaits the first real signup.
 
+The setup guide uses the exact Firebase Auth authorized hostname for local testing and the default Firebase email action handler. PixelHire still accepts previously issued verification and password reset links that point to its own email action route.
+
 ## Architecture
 
 React, Vite, and Tailwind serve the frontend. The same REST handler runs in Vite's development server and in a Vercel Node function. The API verifies Firebase ID tokens and keeps Firestore access server-side. Firestore stores user-scoped records and transactional quotas. Career seed entries are grouped by field and cached server-side to keep reads low. Speech, animation, and camera preview run in the browser. The credential-free demo uses a temporary server store and the reference question bank.
@@ -37,7 +39,7 @@ The local demo entry explains that practice is available without an account. The
 | --- | --- |
 | `npm run lint` | Passed |
 | `npm run typecheck` | Passed. The production build also ran the TypeScript compiler. |
-| `npm test` | 127 passed across 14 files, including answer recovery, browser media mocks, speech timing, basic report repair, date filtering, read throttling, and setup preferences. |
+| `npm test` | 133 passed across 14 files, including answer recovery, browser media mocks, speech timing, basic report repair, date filtering, read throttling, setup preferences, account themes, and room controls. |
 | `npm run test:e2e` | Five passed in Chromium against the real local demo API. Covered landing, keyboard focus, dark theme, protected routes, profile and settings, career search, a full custom-role interview, healthcare pause/resume and refresh, transcript review, skip and early-end counts, filtering and deletion. Tested desktop, 820 px tablet, and 390 px mobile room widths. |
 | `npm run check:seed` | Passed. 16 predefined career fields, 122 positions, and 2,707 distinct question-bank entries. |
 | `npm run build` | Passed. Vite wrote the optimized client build to `dist/`. |

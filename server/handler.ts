@@ -11,11 +11,10 @@ import { analytics, history } from './reporting.ts'
 
 const pathId = z.uuid()
 const idempotencyKey = z.string().min(8).max(100).regex(/^[a-zA-Z\d._:-]+$/)
-const optionalDuration = z.number().int().min(0).max(86400).optional()
 const skipSchema = z.object({ questionId: z.uuid(), durationSeconds: z.number().int().min(0).max(7200).default(0) })
 const accountSchema = z.object({ confirmation: z.literal('DELETE') })
-const completeSchema = z.object({ early: z.boolean().default(false), durationSeconds: optionalDuration })
-const timingSchema = z.object({ durationSeconds: optionalDuration })
+const completeSchema = z.object({ early: z.boolean().default(false) })
+const timingSchema = z.object({})
 const demoId = '44eb355b-0346-4f84-a2ce-8b7b7dcce6f3'
 const invalidTokenCodes = new Set([
   'auth/argument-error', 'auth/invalid-argument', 'auth/invalid-id-token', 'auth/id-token-expired',

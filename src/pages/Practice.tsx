@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import { Activity, Award, CalendarDays, ClipboardList, Clock3, Flame, ListFilter, Plus, Target, Video } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { difficulties, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../../shared/contracts'
+import { difficulties, historyFilterLengths, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../../shared/contracts'
 import { api } from '../lib/api'
 import { loadProfile } from '../lib/preferences'
 import { useSession } from '../lib/session'
@@ -61,7 +61,7 @@ export function Dashboard() {
       </div>
     ))}
     <div className="dashboard-panels workspace-panels"><section className="panel content-panel workspace-quiet-panel"><span className="feature-icon"><CalendarDays size={18} aria-hidden="true"/></span><h2>Practice activity</h2>
-      {stats && stats.activity.length > 0 ? <><div className="activity-row"><Activity size={19}/> <span>{stats.weeklyActivity} this week</span><span>{stats.monthlyActivity} this month</span></div><ul className="plain-list">{stats.careers.slice(0, 4).map(career => <li key={career.name}><span>{career.name}</span><strong>{career.count}</strong></li>)}</ul><Link to="/analytics">View performance analytics</Link></> : <p className="muted">Your practice activity will appear here after your first session.</p>}
+      {stats && stats.activity.length > 0 ? <><div className="activity-row"><Activity size={19}/> <span>Last 7 days <strong>{stats.weeklyActivity}</strong></span><span>Last 30 days <strong>{stats.monthlyActivity}</strong></span></div><ul className="plain-list">{stats.careers.slice(0, 4).map(career => <li key={career.name}><span>{career.name}</span><strong>{career.count}</strong></li>)}</ul><Link to="/analytics">View performance analytics</Link></> : <p className="muted">Your practice activity will appear here after your first session.</p>}
     </section><section className="panel content-panel workspace-quiet-panel"><span className="feature-icon"><ClipboardList size={18} aria-hidden="true"/></span><h2>What to practice next</h2>{stats?.recommendations.length ? <ul>{stats.recommendations.slice(0, 5).map(recommendation => <li key={recommendation}>{recommendation}</li>)}</ul> : <p className="muted">Complete an evaluated interview to see recommendations based on your answers.</p>}{Boolean(stats?.improvementAreas?.length) && <><h3 className="subheading">Recurring feedback</h3><ul>{stats?.improvementAreas?.map(area => <li key={area}>{area}</li>)}</ul></>}</section></div>
     <section className="panel content-panel workspace-recent"><div className="row-heading"><h2>Recent interviews</h2><Link to="/history">View history</Link></div>
       {history.loading && !history.data && <Spinner/>}{history.error && <Problem error={history.error} retry={history.reload}/>}
@@ -125,7 +125,7 @@ export function Filters({ values, change, history = false }: { values: Record<st
   const set = (key: string, value: string) => setForm(current => ({ ...current, [key]: value }))
   return <form className="filters workspace-filters" onSubmit={event => { event.preventDefault(); change(form) }}>
     <h2><ListFilter size={17} aria-hidden="true"/> Filters</h2>
-    <div className="form-grid filter-grid">{textFields.map(([key, label]) => <label key={key}>{label}<input value={form[key] ?? ''} maxLength={120} onChange={event => set(key, event.target.value)} /></label>)}
+    <div className="form-grid filter-grid">{textFields.map(([key, label]) => <label key={key}>{label}<input value={form[key] ?? ''} maxLength={historyFilterLengths[key]} onChange={event => set(key, event.target.value)} /></label>)}
       <label>Interview type<select value={form.type ?? ''} onChange={event => set('type', event.target.value)}><option value="">All types</option>{interviewTypes.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
       <label>Difficulty<select value={form.difficulty ?? ''} onChange={event => set('difficulty', event.target.value)}><option value="">All difficulties</option>{difficulties.map(value => <option key={value} value={value}>{title(value)}</option>)}</select></label>
       <label>{history ? 'Start date from' : 'Completion date from'}<input type="date" value={form.from ?? ''} onChange={event => set('from', event.target.value)}/></label>

@@ -81,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   vi.unstubAllGlobals()
 })
 
@@ -133,4 +134,35 @@ it('cancels old account requests before sending or applying a stale response', a
   expect(await awaitingToken).toMatchObject({ name: 'AbortError' })
   expect(requests.has('/api/account/settings')).toBe(false)
   expect(signOut).not.toHaveBeenCalled()
+})
+
+it('loads and caches themes per verified account without overwriting the saved setting', async () => {
+  localStorage.setItem('pixelhire.theme', 'light')
+  const saved = vi.fn()
+  fetchApi.mockImplementation(async (url, options) => {
+    if (url === '/api/health') return Response.json({ demo: false, aiAvailable: false })
+    const uid = new Headers(options.headers).get('Authorization')?.split(' ')[1]
+    if (url === '/api/account/settings') {
+      const settings = JSON.parse(String(options.body))
+      saved(settings)
+      return Response.json(settings)
+    }
+    const theme = uid === first.uid ? 'dark' : 'light'
+    return Response.json({ profile: defaultProfile('Candidate'), settings: { ...defaultSettings, theme } })
+  })
+
+  render(<MemoryRouter initialEntries={['/settings']}><SessionProvider><App/></SessionProvider></MemoryRouter>)
+  await changeAccount(first)
+  expect(await screen.findByLabelText('Color theme')).toHaveValue('dark')
+  await waitFor(() => expect(document.documentElement).toHaveAttribute('data-theme', 'dark'))
+  fireEvent.change(screen.getByLabelText('Preferred interviewer'), { target: { value: 'sarah' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+  expect(await screen.findByText('Settings saved.')).toBeVisible()
+  expect(saved).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark', preferred_interviewer: 'sarah' }))
+
+  await changeAccount(second)
+  expect(await screen.findByLabelText('Color theme')).toHaveValue('light')
+  await waitFor(() => expect(document.documentElement).toHaveAttribute('data-theme', 'light'))
+  expect(localStorage.getItem('pixelhire.theme.account.first')).toBe('dark')
+  expect(localStorage.getItem('pixelhire.theme.account.second')).toBe('light')
 })

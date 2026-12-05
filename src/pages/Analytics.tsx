@@ -32,7 +32,7 @@ export default function Analytics() {
     [Activity, 'Interviews', stats.total], [CheckCircle2, 'Completed', stats.completed],
     [Target, 'Average evaluated score', stats.averageScore ?? '—'], [Award, 'Highest evaluated score', stats.highestScore ?? '—'],
     [Clock3, 'Practice duration', duration(stats.practiceSeconds)], [Flame, 'Practice streak', `${stats.streak}d`],
-    [TrendingUp, 'This week', stats.weeklyActivity], [CalendarDays, 'This month', stats.monthlyActivity],
+    [TrendingUp, 'Last 7 days', stats.weeklyActivity], [CalendarDays, 'Last 30 days', stats.monthlyActivity],
   ] as const : []
 
   return <div className="workspace-stack workspace-analytics"><PageHeading title="Performance analytics">Date filters use the completion date for finished interviews and the start date for open interviews.</PageHeading>

@@ -2,8 +2,9 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { onIdTokenChanged } from 'firebase/auth'
 import { api, setRequestAccount } from './api'
 import { firebaseAuth } from './firebase'
+import type { Settings } from './preferences'
 
-type Theme = 'system' | 'light' | 'dark'
+type Theme = Settings['theme']
 type Health = { demo: boolean; aiAvailable: boolean }
 type Session = { user: { id: string; email?: string; name?: string; emailVerified: boolean } }
 const SessionContext = createContext<{
@@ -12,6 +13,15 @@ const SessionContext = createContext<{
   theme: Theme; setTheme: (theme: Theme) => void
 }>({ session: null, loading: true, demo: false, aiAvailable: false, name: '', preview: false, setPreview: () => {}, theme: 'system', setTheme: () => {} })
 
+function themeKey(userId?: string) {
+  return userId ? `pixelhire.theme.account.${userId}` : 'pixelhire.theme'
+}
+
+function cachedTheme(key: string): Theme | null {
+  const saved = localStorage.getItem(key)
+  return saved === 'system' || saved === 'light' || saved === 'dark' ? saved : null
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [authentication, setAuthentication] = useState<{ session: Session | null; loading: boolean }>({
     session: null, loading: Boolean(firebaseAuth),
@@ -19,10 +29,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const session = authentication.session?.user.id === firebaseAuth?.currentUser?.uid ? authentication.session : null
   const [health, setHealth] = useState<Health | null>(null)
   const [preview, updatePreview] = useState(() => sessionStorage.getItem('pixelhire.preview') === 'true')
-  const [theme, updateTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem('pixelhire.theme')
-    return saved === 'dark' || saved === 'light' ? saved : 'system'
-  })
+  const userId = session?.user.emailVerified ? session.user.id : undefined
+  const key = themeKey(userId)
+  const [themeSelection, updateTheme] = useState<{ key: string; value: Theme }>()
+  const theme = themeSelection?.key === key ? themeSelection.value : (cachedTheme(key) ?? 'system')
 
   useEffect(() => {
     const controller = new AbortController()
@@ -31,6 +41,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     })
     return () => controller.abort()
   }, [])
+
+  useEffect(() => {
+    if (!userId || cachedTheme(key)) return
+    const controller = new AbortController()
+    void import('./preferences').then(({ loadSettings }) =>
+      controller.signal.aborted ? null : loadSettings(userId, controller.signal),
+    ).then(settings => {
+      if (!settings || controller.signal.aborted || cachedTheme(key)) return
+      localStorage.setItem(key, settings.theme)
+      updateTheme({ key, value: settings.theme })
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [key, userId])
 
   useEffect(() => {
     const auth = firebaseAuth
@@ -82,7 +105,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     name: session?.user.name || session?.user.email?.split('@')[0] || 'there',
     setPreview: (value) => { sessionStorage.setItem('pixelhire.preview', String(value)); updatePreview(value) },
     theme,
-    setTheme: (value) => { localStorage.setItem('pixelhire.theme', value); updateTheme(value) },
+    setTheme: (value) => { localStorage.setItem(key, value); updateTheme({ key, value }) },
   }}>{children}</SessionContext.Provider>
 }
 

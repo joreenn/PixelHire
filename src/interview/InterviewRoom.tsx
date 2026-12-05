@@ -43,8 +43,7 @@ function useClock(running: boolean, initialSeconds: number) {
     if (started.current !== null) started.current = Date.now()
     setSeconds(0)
   }, [])
-  const elapsed = useCallback(() => Math.floor(accumulated.current + (started.current === null ? 0 : (Date.now() - started.current) / 1_000)), [])
-  return { seconds, elapsed, reset }
+  return { seconds, reset }
 }
 
 function RoomControl({ label, text, children, onClick, disabled, pressed, danger }: {
@@ -66,14 +65,22 @@ function RoomControl({ label, text, children, onClick, disabled, pressed, danger
 
 function EndDialog({ close, confirm }: { close: () => void; confirm: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
-  useEffect(() => { dialog.current?.showModal() }, [])
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => { if (element?.open) element.close() }
+  }, [])
+  const dismiss = () => {
+    dialog.current?.close()
+    close()
+  }
   return (
-    <dialog className="ph-end-dialog" ref={dialog} onCancel={(event) => { event.preventDefault(); close() }} aria-labelledby="ph-end-title">
+    <dialog className="ph-end-dialog" ref={dialog} onCancel={(event) => { event.preventDefault(); dismiss() }} aria-labelledby="ph-end-title">
       <h2 id="ph-end-title">End this interview?</h2>
       <p>Your submitted answers will be saved. Any text still in the answer editor will be discarded.</p>
       <div className="ph-dialog-actions">
-        <button type="button" className="ph-secondary" onClick={close}>Keep practicing</button>
-        <button type="button" className="ph-danger" onClick={confirm}>End and view results</button>
+        <button type="button" className="ph-secondary" autoFocus onClick={dismiss}>Keep practicing</button>
+        <button type="button" className="ph-danger" onClick={() => { dialog.current?.close(); confirm() }}>End and view results</button>
       </div>
     </dialog>
   )
@@ -379,16 +386,32 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     recognition.status === 'listening' && voiceCaptured && !recognition.interim && answer.trim() && !autoCancelled)
   useEffect(() => {
     if (!canAutoSubmit) { setCountdown(null); return }
-    const deadline = Date.now() + 7_000
-    const timer = window.setInterval(() => {
-      const left = Math.ceil((deadline - Date.now()) / 1_000)
-      setCountdown(left > 0 && left <= 3 ? left : null)
-      if (left <= 0) {
-        window.clearInterval(timer)
-        submitCurrent.current()
-      }
-    }, 200)
-    return () => window.clearInterval(timer)
+    let timer: number | undefined
+    function reset() {
+      window.clearInterval(timer)
+      setCountdown(null)
+      if (document.hidden) return
+      const silenceEnds = performance.now() + 4_000
+      let countdownEnds: number | undefined
+      timer = window.setInterval(() => {
+        if (document.hidden) { reset(); return }
+        const now = performance.now()
+        if (now < silenceEnds) return
+        countdownEnds ??= now + 3_000
+        const remaining = Math.ceil((countdownEnds - now) / 1_000)
+        setCountdown(remaining > 0 ? remaining : null)
+        if (remaining <= 0) {
+          window.clearInterval(timer)
+          submitCurrent.current()
+        }
+      }, 200)
+    }
+    reset()
+    document.addEventListener('visibilitychange', reset)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', reset)
+    }
   }, [canAutoSubmit, answer])
 
   const toggleMic = async () => {
@@ -552,7 +575,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
             <RoomControl label="Resume interview from toolbar" text="Resume" onClick={() => detail && void run(createOperation('resume'), detail)}><Play size={19} /></RoomControl>
           ) : (
             <RoomControl label="Pause interview" text="Pause" disabled={!detail || !canPause}
-              onClick={() => void (detail && run(createOperation('pause', { durationSeconds: baseDuration + wholeClock.elapsed() }), detail))}><Pause size={19} /></RoomControl>
+              onClick={() => void (detail && run(createOperation('pause'), detail))}><Pause size={19} /></RoomControl>
           )}
           <RoomControl label="End interview" text="End" danger disabled={!detail || busy || phase === 'ERROR'} onClick={() => setConfirmEnd(true)}><Square size={17} /></RoomControl>
         </div>

@@ -101,8 +101,8 @@ export function Settings() {
 }
 
 function SettingsForm({ initial, userId }: { initial: SettingsData; userId?: string }) {
-  const { setTheme, theme } = useSession()
-  const [form, setForm] = useState({ ...initial, theme })
+  const { setTheme } = useSession()
+  const [form, setForm] = useState(initial)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)

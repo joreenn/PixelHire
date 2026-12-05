@@ -98,6 +98,19 @@ describe('PixelHire HTTP API', () => {
     expect((await nodeRequest(`interviews/${id}/resume`)).body.session.status).toBe('in-progress')
   })
 
+  it('pauses an interview active for more than one day using server time', async () => {
+    const detail = await start()
+    const id = detail.session.id
+    const repository = new DemoRepository()
+    await repository.update(detail.session, new Date(Date.now() - 86_500_000).toISOString())
+
+    const response = await api(`interviews/${id}/pause`, 'POST', { durationSeconds: 86_501 })
+    expect(response.status).toBe(200)
+    const paused = await response.json() as InterviewDetail
+    expect(paused.session.status).toBe('paused')
+    expect(paused.session.durationSeconds).toBeGreaterThanOrEqual(86_500)
+  })
+
   it('requires verified auth even when demo was requested in a Vercel environment', async () => {
     vi.stubEnv('VERCEL', '1')
     expect((await (await api('health')).json()).demo).toBe(false)

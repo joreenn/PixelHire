@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { difficulties, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../shared/contracts.ts'
+import { difficulties, historyFilterLengths, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../shared/contracts.ts'
 import { ApiError, parse } from './http.ts'
 import {
   compareHistory, decodeHistoryCursor, historyScanLimit, historyTimestamp,
@@ -10,7 +10,9 @@ const number = z.string().regex(/^\d{1,5}$/).transform(Number)
 const score = number.pipe(z.number().min(0).max(100))
 const dayMilliseconds = 86_400_000
 const filterSchema = z.object({
-  career: z.string().max(100).optional(), position: z.string().max(100).optional(), specialization: z.string().max(120).optional(),
+  career: z.string().max(historyFilterLengths.career).optional(),
+  position: z.string().max(historyFilterLengths.position).optional(),
+  specialization: z.string().max(historyFilterLengths.specialization).optional(),
   type: z.enum(interviewTypes).optional(), difficulty: z.enum(difficulties).optional(), status: z.enum(statuses).optional(),
   from: z.iso.date().optional(), to: z.iso.date().optional(), minScore: score.optional(), maxScore: score.optional(),
   page: number.pipe(z.number().min(1)).optional(), pageSize: number.pipe(z.number().min(1).max(100)).optional(),
