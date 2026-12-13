@@ -50,7 +50,7 @@ const endpoint = '/interviews/practice-interview'
 
 function SetupDestination() {
   const { state } = useLocation()
-  return <p>Practice mode {state.config.mode}, consent {String(state.config.consent)}</p>
+  return <p>{state === null ? 'Setup link opened' : 'Setup link included navigation state'}</p>
 }
 
 function showReport() {
@@ -68,7 +68,7 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-it('keeps saved answers and statistics visible when AI is disabled and starts basic practice', async () => {
+it('keeps saved answers visible and links to an interview reference when AI is disabled', async () => {
   vi.mocked(api).mockResolvedValueOnce({ ...report, evaluationAvailability: { status: 'disabled' } })
   showReport()
 
@@ -79,8 +79,10 @@ it('keeps saved answers and statistics visible when AI is disabled and starts ba
   expect(screen.getByRole('heading', { name: 'Answer statistics' })).toBeVisible()
   fireEvent.click(screen.getByText(report.questions[0].text))
   expect(screen.getByText(report.answers[0].text)).toBeVisible()
-  fireEvent.click(screen.getByRole('link', { name: 'Practice Again' }))
-  expect(await screen.findByText('Practice mode basic, consent false')).toBeVisible()
+  const practiceAgain = screen.getByRole('link', { name: 'Practice Again' })
+  expect(practiceAgain).toHaveAttribute('href', '/interview/setup?from=practice-interview')
+  fireEvent.click(practiceAgain)
+  expect(await screen.findByText('Setup link opened')).toBeVisible()
   expect(api).toHaveBeenCalledTimes(1)
 })
 
@@ -156,6 +158,8 @@ it('preserves a completed evaluation when AI is now disabled', async () => {
   fireEvent.click(screen.getByText(report.questions[0].text))
   expect(screen.getByText('Named appropriate source documents.')).toBeVisible()
   expect(screen.getByText(report.answers[0].text)).toBeVisible()
-  fireEvent.click(screen.getByRole('link', { name: 'Set Up This Practice' }))
-  await waitFor(() => expect(screen.getByText('Practice mode basic, consent false')).toBeVisible())
+  const suggested = screen.getByRole('link', { name: 'Set Up This Practice' })
+  expect(suggested).toHaveAttribute('href', '/interview/setup?from=practice-interview&suggested=1')
+  fireEvent.click(suggested)
+  await waitFor(() => expect(screen.getByText('Setup link opened')).toBeVisible())
 })

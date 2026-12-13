@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { AudioLines, BriefcaseBusiness, Check, ChevronLeft, ClipboardCheck, HeartPulse, CodeXml, GraduationCap, Hotel, Plus, Search, Settings2, Sparkles, UserRound, Wrench } from 'lucide-react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { categories, devicesSchema, difficulties, experienceLevels, interviewConfigSchema, interviewTypes, languages, personalities, questionCounts, type CareerField, type InterviewConfig, type InterviewDetail, type JobPosition } from '../../shared/contracts'
 import { api } from '../lib/api'
 import { useSession } from '../lib/session'
 import { devicesFrom, loadAccountPreferences } from '../lib/preferences'
+import { setupDraftKey, suggestedPractice } from '../lib/practice'
 import { DeviceTest } from '../interview/DeviceTest'
 import { useVoices } from '../interview/speech'
 import { PageHeading, Problem, Spinner, title, useQuery } from '../ui'
@@ -30,18 +31,54 @@ const fieldIcons: Record<string, typeof BriefcaseBusiness> = {
 }
 
 export default function Setup() {
+  const [params] = useSearchParams()
+  const { session } = useSession()
+  const storageKey = setupDraftKey(session?.user.id)
+  const sourceId = params.get('from')
+  if (!sourceId) return <SetupWizard key={storageKey} storageKey={storageKey}/>
+
+  const suggested = params.get('suggested') === '1'
+  const sourceKey = `${storageKey}/${encodeURIComponent(sourceId)}/${suggested ? 'suggested' : 'repeat'}`
+  return <SavedSetup key={sourceKey} storageKey={sourceKey} sourceId={sourceId} suggested={suggested}/>
+}
+
+function SavedSetup({ storageKey, sourceId, suggested }: { storageKey: string; sourceId: string; suggested: boolean }) {
+  const { aiAvailable } = useSession()
+  const path = `/interviews/${encodeURIComponent(sourceId)}`
+  const saved = useQuery(signal => api<InterviewDetail>(path, { signal }), path)
+
+  if (saved.loading) return <Spinner text="Loading saved interview settings…"/>
+  if (saved.error || !saved.data) {
+    return <div className="workspace-stack workspace-setup"><PageHeading title="New interview"/>
+      <Problem error={saved.error || 'Could not load the saved interview.'} retry={saved.reload}/>
+      <div className="actions"><Link className="button secondary" to="/interview/setup">Start a New Interview</Link></div>
+    </div>
+  }
+
+  const { session, evaluation, evaluationAvailability } = saved.data
+  const recommendation = suggested ? suggestedPractice(evaluation) : null
+  const previous: InterviewConfig = {
+    ...session.config,
+    interviewType: recommendation?.interviewType ?? session.config.interviewType,
+    mode: aiAvailable && evaluationAvailability?.status !== 'disabled' ? session.config.mode : 'basic',
+    consent: false,
+  }
+  return <SetupWizard storageKey={storageKey} previous={previous}/>
+}
+
+function SetupWizard({ storageKey, previous }: { storageKey: string; previous?: InterviewConfig }) {
   const navigate = useNavigate()
-  const location = useLocation()
   const { session, preview, aiAvailable } = useSession()
-  const storageKey = `pixelhire.setup.${session?.user.id ?? 'demo'}`
-  const previous = (location.state as { config?: InterviewConfig } | null)?.config
   const [restored] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { draft: Draft; step: number; customField: boolean; customPosition: boolean } | null } catch { return null }
   })
-  const [draft, setDraft] = useState<Draft>(() => ({ ...defaultDraft, mode: aiAvailable ? 'ai' : 'basic', ...restored?.draft, ...previous, ...(previous ? { consent: false } : {}), devices: devicesSchema.parse(previous?.devices ?? restored?.draft.devices ?? {}) }))
-  const [step, setStep] = useState(previous ? 0 : Math.min(4, Math.max(0, restored?.step ?? 0)))
-  const [customField, setCustomField] = useState(Boolean(previous ? previous.customCareer : restored?.customField))
-  const [customPosition, setCustomPosition] = useState(Boolean(previous ? previous.customPosition : restored?.customPosition))
+  const [draft, setDraft] = useState<Draft>(() => ({
+    ...defaultDraft, mode: aiAvailable ? 'ai' : 'basic', ...previous, ...restored?.draft,
+    devices: devicesSchema.parse(restored?.draft.devices ?? previous?.devices ?? {}),
+  }))
+  const [step, setStep] = useState(Math.min(steps.length - 1, Math.max(0, restored?.step ?? 0)))
+  const [customField, setCustomField] = useState(restored?.customField ?? Boolean(previous?.customCareer))
+  const [customPosition, setCustomPosition] = useState(restored?.customPosition ?? Boolean(previous?.customPosition))
   const [fieldSearch, setFieldSearch] = useState('')
   const [jobSearch, setJobSearch] = useState('')
   const [error, setError] = useState('')

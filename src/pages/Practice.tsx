@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { difficulties, historyFilterLengths, interviewTypes, statuses, type Analytics, type HistoryItem, type HistoryPage } from '../../shared/contracts'
 import { api } from '../lib/api'
 import { loadProfile } from '../lib/preferences'
+import { practiceSetupPath } from '../lib/practice'
 import { useSession } from '../lib/session'
 import { duration, Empty, formatDate, PageHeading, Problem, Spinner, title, useQuery } from '../ui'
 import './workspace.css'
@@ -142,7 +143,7 @@ function InterviewTable({ items, timezone, remove }: { items: HistoryItem[]; tim
   return <div className="table-scroll workspace-table"><table><thead><tr><th scope="col">Position</th><th scope="col">Session</th><th scope="col">Started</th><th scope="col">Score</th><th scope="col">Actions</th></tr></thead><tbody>{items.map(({ session, score }) => {
     const active = session.status === 'in-progress' || session.status === 'paused'
     return <tr key={session.id}><td><strong>{session.jobPosition}</strong><small>{session.careerField}{session.config.specialization ? ` · ${session.config.specialization}` : ''}</small></td><td><span className={`workspace-session-status${active ? ' is-active' : ''}`}>{title(session.status)}</span><small>{title(session.config.interviewType)} · {title(session.config.interviewer)} · {title(session.config.difficulty)} · {duration(session.durationSeconds)}</small></td><td>{formatDate(session.startedAt, timezone)}</td><td><span className="workspace-table-score">{score === null ? '—' : `${score}/100`}</span></td>
-      <td><div className="table-actions"><Link to={`/interview/${session.id}${active ? '' : '/results'}`}>{active ? 'Resume' : 'View Results'}</Link>{remove && <><Link to={`/interview/${session.id}/results#transcript`}>Transcript</Link><Link to="/interview/setup" state={{ config: session.config }}>Practice Again</Link><button type="button" className="text-button danger-text" onClick={() => remove(session.id)}>Delete</button></>}</div></td></tr>
+      <td><div className="table-actions"><Link to={`/interview/${session.id}${active ? '' : '/results'}`}>{active ? 'Resume' : 'View Results'}</Link>{remove && <><Link to={`/interview/${session.id}/results#transcript`}>Transcript</Link><Link to={practiceSetupPath(session.id)}>Practice Again</Link><button type="button" className="text-button danger-text" onClick={() => remove(session.id)}>Delete</button></>}</div></td></tr>
   })}</tbody></table></div>
 }
 

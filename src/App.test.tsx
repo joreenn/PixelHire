@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { defaultProfile, defaultSettings } from '../shared/account'
+import { interviewConfigSchema } from '../shared/contracts'
 import { App } from './App'
 import { api } from './lib/api'
 import { SessionProvider } from './lib/session'
@@ -82,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   localStorage.clear()
+  sessionStorage.clear()
   vi.unstubAllGlobals()
 })
 
@@ -134,6 +136,46 @@ it('cancels old account requests before sending or applying a stale response', a
   expect(await awaitingToken).toMatchObject({ name: 'AbortError' })
   expect(requests.has('/api/account/settings')).toBe(false)
   expect(signOut).not.toHaveBeenCalled()
+})
+
+it('requires ownership again before showing a practice-again draft to a switched account', async () => {
+  const sourceId = 'b10bce35-610d-4791-93a0-f8d4f8bb0ca1'
+  const endpoint = `/api/interviews/${sourceId}`
+  const config = interviewConfigSchema.parse({
+    customCareer: 'Museum', customPosition: 'Exhibit Registrar', description: 'Documents incoming exhibits.',
+  })
+  sessionStorage.setItem(`pixelhire.setup.${second.uid}`, JSON.stringify({ draft: config, step: 0, customField: true, customPosition: true }))
+  const secondLookup = deferred<Response>()
+  const lookupOwners: string[] = []
+  fetchApi.mockImplementation(async (url, options) => {
+    if (url === '/api/health') return Response.json({ demo: false, aiAvailable: false })
+    if (url === '/api/account') return Response.json({ profile: defaultProfile('Candidate'), settings: defaultSettings })
+    if (url === '/api/careers') return Response.json([])
+    if (url !== endpoint) throw new Error(`Unexpected request ${url}`)
+    const uid = new Headers(options.headers).get('Authorization')?.split(' ')[1] ?? ''
+    lookupOwners.push(uid)
+    if (uid === first.uid) return Response.json({ session: { id: sourceId, config }, evaluation: null })
+    return secondLookup.promise
+  })
+
+  render(<MemoryRouter initialEntries={[`/interview/setup?from=${sourceId}`]}><SessionProvider><App/></SessionProvider></MemoryRouter>)
+  await changeAccount(first)
+  const description = await screen.findByLabelText(/Profession description/)
+  expect(description).toHaveValue(config.description)
+  fireEvent.change(description, { target: { value: 'Draft edit for the first account' } })
+
+  await changeAccount(second)
+  await screen.findByText('Loading saved interview settings…')
+  expect(screen.queryByLabelText(/Profession description/)).toBeNull()
+  expect(lookupOwners).toEqual([first.uid, second.uid])
+  await act(async () => {
+    secondLookup.resolve(Response.json({ error: { message: 'This interview could not be found.' } }, { status: 404 }))
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent('This interview could not be found.')
+  expect(Object.keys(sessionStorage).some(key => key.includes(`account/${second.uid}`))).toBe(false)
+  fireEvent.click(screen.getByRole('link', { name: 'Start a New Interview' }))
+  expect(await screen.findByRole('heading', { name: 'Choose your career' })).toBeVisible()
+  expect(screen.queryByLabelText(/Profession description/)).toBeNull()
 })
 
 it('loads and caches themes per verified account without overwriting the saved setting', async () => {

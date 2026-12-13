@@ -6,6 +6,7 @@ import { difficulties, experienceLevels, interviewers, interviewTypes, languages
 import { api, ApiError } from '../lib/api'
 import { firebaseAuth, firebaseErrorMessage } from '../lib/firebase'
 import { defaultProfile, loadAccountPreferences, loadProfile, saveProfile, saveSettings, type Profile as ProfileData, type Settings as SettingsData } from '../lib/preferences'
+import { clearSetupDrafts } from '../lib/practice'
 import { useSession } from '../lib/session'
 import { DeviceTest } from '../interview/DeviceTest'
 import { useVoices } from '../interview/speech'
@@ -178,7 +179,7 @@ function AccountActions() {
         await user.getIdToken(true)
         if (firebaseAuth.currentUser?.uid !== user.uid) throw new ApiError('Your session changed. Sign in again to continue.', 401)
         await api('/account', { method: 'DELETE', body: { confirmation } })
-        sessionStorage.removeItem(`pixelhire.setup.${user.uid}`)
+        clearSetupDrafts(user.uid)
         if (firebaseAuth.currentUser?.uid === user.uid) await signOut(firebaseAuth).catch(() => undefined)
         navigate('/login', { replace: true, state: { notice: 'Your account was deleted.' } })
       } else {

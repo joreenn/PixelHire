@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import { defaultProfile, defaultSettings } from '../../shared/account'
 import { careerFields, jobPositions } from '../../shared/catalog'
+import { interviewConfigSchema } from '../../shared/contracts'
 import Setup from './Setup'
 
 const { request, loadPreferences } = vi.hoisted(() => ({ request: vi.fn(), loadPreferences: vi.fn() }))
@@ -67,4 +68,32 @@ it('applies late preferences only to untouched format and device fields', async 
   expect(screen.getByRole('checkbox', { name: 'Start with a camera preview' })).toBeChecked()
   fireEvent.click(screen.getByRole('button', { name: 'Format' }))
   await waitFor(() => expect(screen.getByLabelText('Difficulty')).toHaveValue('advanced'))
+})
+
+it('loads suggested practice from the saved report with fresh consent and basic mode', async () => {
+  const sourceId = 'ff74250c-8b2e-4714-b801-a72f9a77e228'
+  const config = interviewConfigSchema.parse({
+    customCareer: 'Museum', customPosition: 'Exhibit Registrar', interviewType: 'mixed', mode: 'ai', consent: true,
+  })
+  request.mockImplementation(async (path: string) => {
+    if (path === '/careers') return [engineering]
+    if (path === '/interviews/start') return { session: { id: sourceId } }
+    return {
+      session: { id: sourceId, config },
+      evaluation: { status: 'completed', coverage: ['communication', 'knowledge'], categoryScores: { communication: 90, knowledge: 60 } },
+    }
+  })
+  render(<MemoryRouter initialEntries={[`/interview/setup?from=${sourceId}&suggested=1`]}><Setup/></MemoryRouter>)
+
+  expect(await screen.findByLabelText('Custom job position')).toHaveValue(config.customPosition)
+  const next = () => fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  next()
+  expect(screen.getByLabelText('Interview type')).toHaveValue('technical')
+  next()
+  next()
+  next()
+  fireEvent.click(screen.getByRole('button', { name: 'Start Interview' }))
+  expect(request).toHaveBeenCalledWith('/interviews/start', expect.objectContaining({
+    body: expect.objectContaining({ interviewType: 'technical', mode: 'basic', consent: false }),
+  }))
 })

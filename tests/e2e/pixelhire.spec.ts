@@ -132,8 +132,15 @@ test('custom career can finish all questions and uses a clearly labeled basic re
   await expect(page.getByText('100% answered', { exact: true })).toBeVisible()
   await expect(page.locator('#transcript summary')).toHaveCount(5)
   await page.getByRole('link', { name: 'Practice Again' }).click()
+  await expect(page).toHaveURL(/\/interview\/setup\?from=[a-f0-9-]+$/)
   await expect(page.getByLabel('Custom career field')).toHaveValue('Museum Collections')
   await expect(page.getByLabel('Custom job position')).toHaveValue('Exhibit Registrar')
+  await page.getByLabel('Custom job position').fill('Collections Manager')
+  await page.getByRole('button', { name: 'Continue', exact: true }).click()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Configure your interview' })).toBeVisible()
+  await page.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(page.getByLabel('Custom job position')).toHaveValue('Collections Manager')
 })
 
 test('role search resets incompatible positions and the mobile wizard remains usable', async ({ page }) => {

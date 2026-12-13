@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { CheckCircle2, ClipboardList, Printer, RotateCcw, Trash2 } from 'lucide-react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { scoreKeys, type Evaluation, type InterviewDetail, type InterviewConfig } from '../../shared/contracts'
+import { scoreKeys, type Evaluation, type InterviewDetail } from '../../shared/contracts'
 import { api } from '../lib/api'
+import { practiceSetupPath, suggestedPractice } from '../lib/practice'
 import { useSession } from '../lib/session'
 import { duration, Empty, formatDate, PageHeading, Problem, Spinner, title, useQuery } from '../ui'
 import { Confirm, useTimezone } from './Practice'
@@ -80,15 +81,11 @@ function InterviewReport({ sessionId }: { sessionId: string | undefined }) {
     evaluationStatus === 'daily-limit' ? 'GET' : undefined
   const actionLabel = action === 'GET' ? 'Check Evaluation Availability' : 'Retry Evaluation'
   const pendingLabel = action === 'GET' ? 'Checking…' : 'Evaluating…'
-  const practiceConfig: InterviewConfig = {
-    ...session.config,
-    mode: aiAvailable && evaluationStatus !== 'disabled' ? session.config.mode : 'basic',
-    consent: false,
-  }
+  const suggested = suggestedPractice(evaluation)
   const overviewHeading = score !== null ? classification(score) : active ? 'Interview in progress' :
     session.config.mode === 'basic' || evaluationStatus === 'disabled' ? 'Practice summary' : 'AI score unavailable'
 
-  return <article className="report workspace-stack workspace-report"><PageHeading title={session.jobPosition} actions={<Link className="button primary" to={active ? `/interview/${session.id}` : '/interview/setup'} state={active ? undefined : { config: practiceConfig }}>{active ? 'Resume Interview' : 'Practice Again'}</Link>}>
+  return <article className="report workspace-stack workspace-report"><PageHeading title={session.jobPosition} actions={<Link className="button primary" to={active ? `/interview/${session.id}` : practiceSetupPath(session.id)}>{active ? 'Resume Interview' : 'Practice Again'}</Link>}>
     {session.careerField}{session.config.specialization ? ` · ${session.config.specialization}` : ''}</PageHeading>
     {error && !remove && <Problem error={error}/>}
     {report.notice && <div role="status" className="notice">{report.notice}</div>}
@@ -106,7 +103,10 @@ function InterviewReport({ sessionId }: { sessionId: string | undefined }) {
       Experience: title(session.config.experience), Date: formatDate(session.startedAt, timezone), Duration: duration(session.durationSeconds),
     }).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl></section>
     {evaluation && <EvaluationSections evaluation={evaluation}/>}
-    {evaluation?.status === 'completed' && evaluation.coverage.length > 0 && <NextPractice evaluation={evaluation} config={practiceConfig}/>}
+    {suggested && <section className="panel content-panel"><h2>Suggested next interview</h2>
+      <p>Practice {suggested.interviewType} questions to work on {skillNames[suggested.focus].toLowerCase()}. Keep your role and difficulty for the next session.</p>
+      <Link className="button secondary report-next" to={practiceSetupPath(session.id, true)}>Set Up This Practice</Link>
+    </section>}
     <section className="panel content-panel workspace-transcript" id="transcript" ref={transcript}><div className="row-heading"><h2><ClipboardList size={20} aria-hidden="true"/> Question-by-question review</h2></div>
       {questions.length ? questions.map(question => {
         const answer = answers.find(item => item.questionId === question.id)
@@ -144,12 +144,6 @@ function availabilityMessage(status: NonNullable<InterviewDetail['evaluationAvai
     case 'insufficient-evidence':
       return 'These answers contain too little detail for a reliable score. Review them in the transcript or start another practice.'
   }
-}
-
-function NextPractice({ evaluation, config }: { evaluation: Evaluation; config: InterviewConfig }) {
-  const focus = [...evaluation.coverage].sort((a, b) => (evaluation.categoryScores[a] ?? 100) - (evaluation.categoryScores[b] ?? 100))[0]
-  const interviewType = focus === 'knowledge' ? 'technical' : focus === 'structure' || focus === 'completeness' ? 'behavioral' : 'general'
-  return <section className="panel content-panel"><h2>Suggested next interview</h2><p>Practice {title(interviewType).toLowerCase()} questions to work on {skillNames[focus].toLowerCase()}. Keep your role and difficulty for the next session.</p><Link className="button secondary report-next" to="/interview/setup" state={{ config: { ...config, interviewType, consent: false } }}>Set Up This Practice</Link></section>
 }
 
 function printReport() {
