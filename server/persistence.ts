@@ -1,6 +1,6 @@
 import type { Profile, Settings } from '../shared/account.ts'
 import type {
-  Answer, BankQuestion, CareerField, Evaluation, HistoryItem, HistoryPage, InterviewConfig,
+  Analytics, Answer, BankQuestion, CareerField, Evaluation, HistoryItem, HistoryPage, InterviewConfig,
   InterviewDetail, InterviewSession, JobPosition, Question,
 } from '../shared/contracts.ts'
 import type { AIQuota, AIQuotaDecision, AIQuotaLimits } from './gemini.ts'
@@ -81,11 +81,12 @@ export interface InterviewRepository {
   remove(id: string, lease: OperationLease): Promise<boolean>
   readHistoryPage(options: HistoryPageOptions): Promise<HistoryPage>
   readHistory(limit: number, window?: HistoryReadWindow): Promise<{ entries: HistoryEntry[]; truncated: boolean }>
+  cachedAnalytics?(revision: string, key: string, load: () => Promise<Analytics>): Promise<Analytics>
   reserveInterview(id: string, limit: number, lease: OperationLease): Promise<boolean>
   reserveAI(id: string, limits: AIQuotaLimits, lease: OperationLease): AIQuota
   evaluationQuota(id: string, limits: AIQuotaLimits): Promise<AIQuotaDecision>
   getUsage(): Promise<{ interviewsUsed: number; requestsUsed: number }>
-  assertActive(): Promise<void>
+  assertActive(): Promise<string | void>
   rateLimit(bucket: string, limit: number, seconds: number): Promise<boolean>
   claim(key: string, id: string | null, type: string, fingerprint: string): Promise<OperationClaim>
   finish(key: string, lease: string, completed: boolean): Promise<void>

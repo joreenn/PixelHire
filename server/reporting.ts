@@ -137,10 +137,24 @@ function frequentImprovements(entries: HistoryEntry[]) {
   return [...counts.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 5).map(({ name }) => name)
 }
 
-export async function analytics(repo: InterviewRepository, params: URLSearchParams, timezone: string): Promise<Analytics> {
+export async function analytics(repo: InterviewRepository, params: URLSearchParams, timezone: string, revision?: string | void): Promise<Analytics> {
   const filters = filterValues(params)
-  const day = makeCalendar(filters.timezone || timezone)
-  const { entries, truncated } = await repo.readHistory(historyScanLimit, readWindow(filters, 'completion'))
+  const zone = filters.timezone || timezone
+  const day = makeCalendar(zone)
+  const today = day(new Date())
+  const load = async () => {
+    const { entries, truncated } = await repo.readHistory(historyScanLimit, readWindow(filters, 'completion'))
+    return analyticsSummary(entries, truncated, filters, day, today)
+  }
+  if (typeof revision !== 'string' || !repo.cachedAnalytics) return load()
+
+  const key = JSON.stringify([zone, today, filters.from, filters.to, filters.type, filters.difficulty, filters.status,
+    filters.minScore, filters.maxScore, filters.career?.trim().toLowerCase(), filters.position?.trim().toLowerCase(),
+    filters.specialization?.trim().toLowerCase()])
+  return repo.cachedAnalytics(revision, key, load)
+}
+
+function analyticsSummary(entries: HistoryEntry[], truncated: boolean, filters: Filters, day: ReturnType<typeof makeCalendar>, today: string): Analytics {
   const data = entries.filter(({ item }) => match(item, filters, day(activityTimestamp(item))))
   const completed = data.filter(({ item }) => ['completed', 'completed-without-evaluation'].includes(item.session.status))
   const scores = data.flatMap(({ item, evaluation }) => item.score !== null && evaluation?.status === 'completed'
@@ -148,7 +162,6 @@ export async function analytics(repo: InterviewRepository, params: URLSearchPara
     .sort((a, b) => a.date.localeCompare(b.date)).map((entry) => ({ ...entry, date: day(entry.date) }))
   const evaluated = data.filter(({ evaluation }) => evaluation?.status === 'completed')
   const active = completed.map(({ item }) => day(activityTimestamp(item)))
-  const today = day(new Date())
   const weekStart = offsetDay(today, -6)
   const monthStart = offsetDay(today, -29)
   const completedDays = new Set(active)

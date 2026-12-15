@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { FieldPath, type DocumentReference, type DocumentSnapshot, type Firestore, type QueryDocumentSnapshot, type Transaction } from 'firebase-admin/firestore'
 import { defaultProfile, defaultSettings, profileSchema, settingsSchema, type Profile, type Settings } from '../shared/account.ts'
-import type { Answer, BankQuestion, CareerField, Evaluation, InterviewConfig, InterviewSession, JobPosition, Question } from '../shared/contracts.ts'
+import type { Analytics, Answer, BankQuestion, CareerField, Evaluation, InterviewConfig, InterviewSession, JobPosition, Question } from '../shared/contracts.ts'
 import type { AIQuota, AIQuotaDecision, AIQuotaLimits, Purpose } from './gemini.ts'
 import { ApiError } from './http.ts'
 import {
@@ -14,9 +14,18 @@ const leaseMs = 150_000
 const projectUsageCollection = 'projectDailyUsage'
 const referenceTtl = 60_000
 const referenceCache = new WeakMap<Firestore, Map<string, { expires: number; value: Promise<unknown> }>>()
+const analyticsCache = new WeakMap<Firestore, Map<string, { expires: number; value: Promise<Analytics> }>>()
+const budgetCache = new WeakMap<Firestore, Map<string, { day: string; remaining: number }>>()
+const pacificDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
+})
+const reportReadBudgetId = 'report-reads'
+// Leave most of Spark's daily allowance available for live practice and other reads.
+export const reportReadLimits = { account: 6_000, project: 18_000 } as const
+
 const childCollections = ['interviews', 'operations', 'dailyUsage', 'aiInterviews', 'aiRequests', 'rateLimits'] as const
 type ChildCollection = (typeof childCollections)[number]
-type UserRecord = { deleting?: boolean; profile?: Profile; settings?: Settings }
+type UserRecord = { deleting?: boolean; profile?: Profile; settings?: Settings; interviewCount?: number; reportRevision?: string }
 type OperationRecord = {
   status: 'claimed' | 'pending' | 'finished'
   sessionId: string | null
@@ -47,6 +56,25 @@ const historyPageFields = ['session', 'evaluation.status', 'evaluation.overallSc
 const utcDay = () => new Date().toISOString().slice(0, 10)
 const keyHash = (key: string) => createHash('sha256').update(key).digest('hex')
 const quotaCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+
+function savedCount(record?: UserRecord) {
+  const count = record?.interviewCount
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : undefined
+}
+
+export function reportReadPeriod(now = Date.now()) {
+  const parts = Object.fromEntries(pacificDay.formatToParts(now).map(({ type, value }) => [type, value]))
+  const day = `${parts.year}-${parts.month}-${parts.day}`
+  // At 07:00 UTC it is either midnight or 11 PM in California, depending on daylight saving time.
+  const nextAtSeven = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + 1, 7)
+  const resetsAt = pacificDay.format(nextAtSeven) === pacificDay.format(now) ? nextAtSeven + 3_600_000 : nextAtSeven
+  return { day, resetsAt }
+}
+
+function reportReadLimit(resetsAt: number) {
+  const retryAfter = Math.max(1, Math.ceil((resetsAt - Date.now()) / 1000))
+  return new ApiError(429, 'report_read_limit', 'The daily reporting limit has been reached. Try again after midnight Pacific time.', retryAfter)
+}
 
 function quotaDecision(
   day: string, sessionCount: number, sessionLimit: number, limits: AIQuotaLimits,
@@ -119,6 +147,77 @@ export class FirestoreRepository implements InterviewRepository {
 
   private transaction<T>(work: (tx: Transaction) => Promise<T>) {
     return storage(() => this.db.runTransaction(work))
+  }
+
+  private touchReports(tx: Transaction, interviewCount?: number) {
+    tx.set(this.user, { reportRevision: randomUUID(), ...(interviewCount === undefined ? {} : { interviewCount }) }, { merge: true })
+  }
+
+  private async reserveReportReads(documentReads: number) {
+    // Include the account checks and the budget transaction in the reservation.
+    const cost = documentReads + 5
+    const account = this.document('rateLimits', reportReadBudgetId)
+    const project = this.db.collection(projectUsageCollection).doc(reportReadBudgetId)
+    let cache = budgetCache.get(this.db)
+    if (!cache) {
+      cache = new Map()
+      budgetCache.set(this.db, cache)
+    }
+
+    const { day, resetsAt } = reportReadPeriod()
+    if ([account.path, project.path].some(path => {
+      const known = cache.get(path)
+      return known?.day === day && known.remaining < cost
+    })) throw reportReadLimit(resetsAt)
+
+    const result = await this.transaction(async (tx) => {
+      const [user, used, shared] = await tx.getAll(this.user, account, project)
+      activeUser(user.data())
+      const period = reportReadPeriod()
+      const usedToday = (snapshot: DocumentSnapshot) => snapshot.get('day') === period.day ? quotaCount(snapshot.get('reads')) : 0
+      const accountRemaining = reportReadLimits.account - usedToday(used)
+      const projectRemaining = reportReadLimits.project - usedToday(shared)
+      const allowed = Math.min(accountRemaining, projectRemaining) >= cost
+      if (allowed) {
+        tx.set(account, { day: period.day, reads: reportReadLimits.account - accountRemaining + cost })
+        tx.set(project, { day: period.day, reads: reportReadLimits.project - projectRemaining + cost })
+      }
+      const charged = allowed ? cost : 0
+      return { ...period, allowed, accountRemaining: accountRemaining - charged, projectRemaining: projectRemaining - charged }
+    })
+
+    cache.set(project.path, { day: result.day, remaining: result.projectRemaining })
+    cache.set(account.path, { day: result.day, remaining: result.accountRemaining })
+    while (cache.size > 4_096) {
+      const oldest = cache.keys().next().value
+      if (oldest === undefined) break
+      cache.delete(oldest)
+    }
+    if (!result.allowed) throw reportReadLimit(result.resetsAt)
+  }
+
+  private async readReport<T extends object>(work: (tx: Transaction, count: number) => Promise<T>): Promise<T> {
+    const read = () => storage(() => this.db.runTransaction(async (tx) => {
+      const record = (await tx.get(this.user)).data() as UserRecord | undefined
+      activeUser(record)
+      const count = savedCount(record)
+      return count === undefined ? null : work(tx, count)
+    }, { readOnly: true }))
+
+    const current = await read()
+    if (current) return current
+
+    // Existing accounts get an exact count once. Starts and deletions maintain it in their own transactions.
+    await this.transaction(async (tx) => {
+      const record = (await tx.get(this.user)).data() as UserRecord | undefined
+      activeUser(record)
+      if (savedCount(record) !== undefined) return
+      const { count } = (await tx.get(this.user.collection('interviews').count())).data()
+      tx.set(this.user, { interviewCount: count }, { merge: true })
+    })
+    const initialized = await read()
+    if (!initialized) throw new ApiError(503, 'database_error', 'Your practice data is temporarily unavailable. Try again.')
+    return initialized
   }
 
   private assertLease(state: OperationRecord | undefined, id: string, lease: OperationLease, type = 'session_mutex') {
@@ -198,13 +297,16 @@ export class FirestoreRepository implements InterviewRepository {
       const data: SessionRecord = { session: cleanSession(session), questions: [], answers: [], evaluation: null,
         activeSince: session.startedAt, startKey: lease.key, aiQuestionRequestCount: 0, aiEvaluationRequestCount: 0, model: null }
       tx.create(ref, data)
+      const count = savedCount(user.data())
+      this.touchReports(tx, count === undefined ? undefined : count + 1)
     })
   }
 
   async update(session: InterviewSession, activeSince: string | null, lease: OperationLease, evaluation?: Evaluation) {
-    await this.mutateSession(session.id, lease, (tx, ref) => tx.update(ref, {
-      session: cleanSession(session), activeSince, ...(evaluation ? { evaluation, model: null } : {}),
-    }))
+    await this.mutateSession(session.id, lease, (tx, ref) => {
+      tx.update(ref, { session: cleanSession(session), activeSince, ...(evaluation ? { evaluation, model: null } : {}) })
+      this.touchReports(tx)
+    })
   }
 
   async saveQuestion(id: string, question: Question, previousId: string | null, lease: OperationLease) {
@@ -230,7 +332,10 @@ export class FirestoreRepository implements InterviewRepository {
   }
 
   async saveEvaluation(id: string, evaluation: Evaluation, model: string | null, lease: OperationLease) {
-    await this.mutateSession(id, lease, (tx, ref) => tx.update(ref, { evaluation, model }))
+    await this.mutateSession(id, lease, (tx, ref) => {
+      tx.update(ref, { evaluation, model })
+      this.touchReports(tx)
+    })
   }
 
   async remove(id: string, lease: OperationLease) {
@@ -247,36 +352,41 @@ export class FirestoreRepository implements InterviewRepository {
       if (startState.exists) tx.update(start, { status: 'finished', token: null, expires: 0 })
       tx.delete(operation)
       tx.delete(ref)
+      const count = savedCount(user.data())
+      this.touchReports(tx, count === undefined ? undefined : Math.max(0, count - 1))
       return true
     })
   }
 
   async readHistoryPage({ page, pageSize, sort, cursor }: HistoryPageOptions) {
-    return storage(async () => {
+    return this.readReport(async (tx, count) => {
+      const offset = cursor ? 0 : (page - 1) * pageSize
+      if (count === 0 || (!cursor && offset >= count)) return { items: [], total: count, page, pageSize }
+      if (offset > historyOffsetLimit) {
+        throw new ApiError(400, 'history_cursor_required', 'Use the previous page’s continuation to open this part of interview history.')
+      }
+
+      const documents = Math.min(count, offset + pageSize + 1)
+      await this.reserveReportReads(documents + Math.ceil(documents / 1_000))
       const interviews = this.user.collection('interviews')
       const direction = sort === 'oldest' ? 'asc' : 'desc'
       const query = interviews.orderBy('session.startedAt', direction).orderBy(FieldPath.documentId(), direction)
         .select(...historyPageFields).limit(pageSize + 1)
-      const offset = (page - 1) * pageSize
-      return this.db.runTransaction(async (tx) => {
-        if (!cursor && offset > historyOffsetLimit) {
-          const { count } = (await tx.get(interviews.count())).data()
-          if (offset >= count) return { items: [], total: count, page, pageSize }
-          throw new ApiError(400, 'history_cursor_required', 'Use the previous page’s continuation to open this part of interview history.')
-        }
-        const paged = cursor ? query.startAfter(cursor.startedAt, cursor.id) : offset ? query.offset(offset) : query
-        const [count, snapshot] = await Promise.all([tx.get(interviews.count()), tx.get(paged)])
-        const items = snapshot.docs.slice(0, pageSize).map((doc) => historyEntry(doc).item)
-        const last = items.at(-1)?.session
-        const nextCursor = snapshot.size > pageSize && last
-          ? encodeHistoryCursor({ startedAt: last.startedAt, id: last.id }, sort) : undefined
-        return { items, total: count.data().count, page, pageSize, nextCursor }
-      }, { readOnly: true })
+      const paged = cursor ? query.startAfter(cursor.startedAt, cursor.id) : offset ? query.offset(offset) : query
+      const snapshot = await tx.get(paged)
+      const items = snapshot.docs.slice(0, pageSize).map((doc) => historyEntry(doc).item)
+      const last = items.at(-1)?.session
+      const nextCursor = snapshot.size > pageSize && last
+        ? encodeHistoryCursor({ startedAt: last.startedAt, id: last.id }, sort) : undefined
+      return { items, total: count, page, pageSize, nextCursor }
     })
   }
 
   async readHistory(limit: number, window?: HistoryReadWindow) {
-    return storage(async () => {
+    return this.readReport(async (tx, count) => {
+      if (count === 0) return { entries: [], truncated: false }
+      const byCompletion = window?.basis === 'completion' && Boolean(window.from || window.before)
+      await this.reserveReportReads(Math.min(count, limit + 1) * (byCompletion ? 2 : 1))
       const interviews = this.user.collection('interviews')
       const createQuery = (field: 'session.startedAt' | 'session.completedAt') => {
         let query = interviews.orderBy(field, 'desc')
@@ -285,9 +395,9 @@ export class FirestoreRepository implements InterviewRepository {
         return query.select(...fields).limit(limit + 1)
       }
       const started = createQuery('session.startedAt')
-      const snapshots = window?.basis === 'completion' && (window.from || window.before)
-        ? await Promise.all([started.get(), createQuery('session.completedAt').get()])
-        : [await started.get()]
+      const snapshots = byCompletion
+        ? await Promise.all([tx.get(started), tx.get(createQuery('session.completedAt'))])
+        : [await tx.get(started)]
       const entries = new Map<string, HistoryEntry>()
       const basis = window?.basis ?? 'startedAt'
       for (const { docs } of snapshots) {
@@ -391,7 +501,37 @@ export class FirestoreRepository implements InterviewRepository {
   }
 
   async assertActive() {
-    activeUser(await storage(async () => (await this.user.get()).data() as UserRecord | undefined))
+    const record = await storage(async () => (await this.user.get()).data() as UserRecord | undefined)
+    activeUser(record)
+    return record?.reportRevision ?? ''
+  }
+
+  async cachedAnalytics(revision: string, key: string, load: () => Promise<Analytics>) {
+    let cache = analyticsCache.get(this.db)
+    if (!cache) {
+      cache = new Map()
+      analyticsCache.set(this.db, cache)
+    }
+    const cacheKey = JSON.stringify([this.user.path, revision, key])
+    const now = Date.now()
+    const previous = cache.get(cacheKey)
+    if (previous && previous.expires > now) return previous.value
+
+    for (const [entryKey, entry] of cache) {
+      if (entry.expires <= now) cache.delete(entryKey)
+    }
+    if (cache.size >= 32) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    const value = load()
+    cache.set(cacheKey, { expires: now + 60_000, value })
+    try {
+      return await value
+    } catch (error) {
+      if (cache.get(cacheKey)?.value === value) cache.delete(cacheKey)
+      throw error
+    }
   }
 
   async rateLimit(bucket: string, limit: number, seconds: number) {

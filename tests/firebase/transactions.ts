@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { FieldValue, type Firestore } from 'firebase-admin/firestore'
+import { deleteApp, initializeApp } from 'firebase-admin/app'
+import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore'
 import { interviewConfigSchema, type InterviewSession, type Question } from '../../shared/contracts.ts'
-import { FirestoreRepository } from '../../server/firestoreRepository.ts'
+import { FirestoreRepository, reportReadLimits, reportReadPeriod } from '../../server/firestoreRepository.ts'
 import { ApiError } from '../../server/http.ts'
 import { decodeHistoryCursor, type OperationLease } from '../../server/persistence.ts'
 import { planQuestions } from '../../server/questions.ts'
@@ -19,6 +20,40 @@ function session(id: string): InterviewSession {
     id, careerField: 'Conservation', jobPosition: 'Textile Conservator', competencies: [], config,
     plannedCategories: planQuestions(config), currentQuestionNumber: 1, status: 'in-progress', startedAt: new Date().toISOString(),
     completedAt: null, durationSeconds: 0,
+  }
+}
+
+async function verifyReportReadLimits(db: Firestore, ownerId: string, otherId: string) {
+  const project = db.doc('projectDailyUsage/report-reads')
+  const original = await project.get()
+  const account = db.doc(`users/${ownerId}/rateLimits/report-reads`)
+  const separateClient = initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID }, `report-test-${randomUUID()}`)
+  try {
+    const owner = new FirestoreRepository(db, ownerId)
+    const other = new FirestoreRepository(getFirestore(separateClient), otherId)
+    assert.equal((await other.readHistory(1)).entries.length, 1)
+
+    const { day } = reportReadPeriod()
+    await account.set({ day, reads: reportReadLimits.account - 6 })
+    const limited = { status: 429, code: 'report_read_limit' }
+    await assert.rejects(owner.readHistory(1, { basis: 'completion', from: '2026-12-03T00:00:00.000Z' }), limited)
+    assert.equal((await account.get()).get('reads'), reportReadLimits.account - 6, 'Rejected reports do not reserve any reads')
+
+    await project.set({ day, reads: reportReadLimits.project - 6 })
+    const attempts = await Promise.allSettled([owner.readHistory(1), other.readHistory(1)])
+    assert.equal(attempts.filter((attempt) => attempt.status === 'fulfilled').length, 1, 'Separate clients share the same project budget')
+    const rejected = attempts.find((attempt) => attempt.status === 'rejected')
+    assert.ok(rejected?.reason instanceof ApiError)
+    assert.equal(rejected.reason.code, limited.code)
+    assert.ok(rejected.reason.retryAfter && rejected.reason.retryAfter > 0)
+    assert.equal((await project.get()).get('reads'), reportReadLimits.project)
+  } finally {
+    try {
+      if (original.exists) await project.set(original.data() ?? {})
+      else await project.delete()
+    } finally {
+      await deleteApp(separateClient)
+    }
   }
 }
 
@@ -137,6 +172,8 @@ export async function verifyFirestoreTransactions(db: Firestore) {
     assert.equal(await first.remove(paused.id, replacement), true)
     assert.equal(await first.session(paused.id), null)
     assert.equal((await first.claim(startA.key, paused.id, 'start', paused.id)).status, 'finished')
+    assert.equal((await first.readHistoryPage({ page: 1, pageSize: 1, sort: 'newest' })).total, 1)
+    await verifyReportReadLimits(db, uidA, uidB)
 
     await second.deleteAccount()
     await assert.rejects(second.update(starts[2], null, lockC), (error) => error instanceof ApiError && error.code === 'account_deleted')

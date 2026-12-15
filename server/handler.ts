@@ -101,7 +101,7 @@ export async function fetchHandler(request: Request): Promise<Response> {
     if (!allowed) {
       throw new ApiError(429, 'rate_limit', 'Too many requests. Wait a minute and try again.')
     }
-    if (read) await repo.assertActive()
+    const reportRevision = read ? await repo.assertActive() : undefined
     const interviews = new Interviews(repo, settings, userId)
 
     switch (resource) {
@@ -138,7 +138,7 @@ export async function fetchHandler(request: Request): Promise<Response> {
       case 'analytics':
         if (!id) {
           if (method !== 'GET') return rejectMethod()
-          return json(await analytics(repo, url.searchParams, settings.timezone))
+          return json(await analytics(repo, url.searchParams, settings.timezone, reportRevision))
         }
         break
       case 'usage':

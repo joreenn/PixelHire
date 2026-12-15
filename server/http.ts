@@ -4,11 +4,13 @@ import type { ZodType } from 'zod'
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  readonly retryAfter?: number
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAfter?: number) {
     super(message)
     this.status = status
     this.code = code
+    this.retryAfter = retryAfter
   }
 }
 
@@ -65,7 +67,9 @@ export function json(data: unknown, status = 200) {
 
 export function respondError(error: unknown) {
   if (error instanceof ApiError) {
-    return json({ error: { code: error.code, message: error.message } }, error.status)
+    const response = json({ error: { code: error.code, message: error.message } }, error.status)
+    if (error.retryAfter !== undefined) response.headers.set('Retry-After', String(error.retryAfter))
+    return response
   }
   console.error('PixelHire API: unexpected server failure')
   return json({ error: { code: 'internal_error', message: 'Something went wrong. Please try again.' } }, 500)

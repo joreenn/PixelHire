@@ -6,7 +6,7 @@ import {
   sendEmailVerification, sendPasswordResetEmail, signInWithEmailAndPassword, updateProfile,
 } from 'firebase/auth'
 import type { Profile, Settings } from '../../shared/account.ts'
-import type { CareerField, HistoryPage, InterviewDetail, JobPosition } from '../../shared/contracts.ts'
+import type { Analytics, CareerField, HistoryPage, InterviewDetail, JobPosition } from '../../shared/contracts.ts'
 import { firebaseServices } from '../../server/config.ts'
 import { fetchHandler } from '../../server/handler.ts'
 import { seedFirestore } from '../../scripts/seed-firestore.ts'
@@ -101,6 +101,8 @@ try {
   assert.equal(otherAccount.profile.full_name, 'Practice Friend')
 
   const startKey = randomUUID()
+  const analyticsPath = '/analytics?timezone=UTC&status=in-progress'
+  assert.equal((await read<Analytics>(await api(analyticsPath, first.token))).total, 0)
   const input = { careerFieldId: field.id, jobPositionId: position.id, mode: 'basic', interviewType: 'technical', interviewer: 'sarah' }
   const practice = await read<InterviewDetail>(await api('/interviews/start', first.token, 'POST', input, startKey), 201)
   const id = practice.session.id
@@ -112,6 +114,14 @@ try {
   assert.equal((await api(`/interviews/${id}`, secondToken)).status, 404)
   const friendHistory = await read<HistoryPage>(await api('/interviews', secondToken))
   assert.deepEqual(friendHistory.items, [])
+  const analytics = await read<Analytics>(await api(analyticsPath, first.token))
+  assert.equal(analytics.total, 1, 'Starting an interview invalidates cached analytics for the owner')
+  const reportBudget = limits.doc('report-reads')
+  const reads = (await reportBudget.get()).get('reads')
+  assert.ok(reads > 0)
+  assert.deepEqual(await read<Analytics>(await api('/analytics?status=in-progress&timezone=UTC', first.token)), analytics)
+  assert.equal((await reportBudget.get()).get('reads'), reads, 'Equivalent analytics requests reuse the cached report')
+  assert.equal((await read<Analytics>(await api(analyticsPath, secondToken))).total, 0, 'Analytics are isolated by account')
 
   const rawDocument = await fetch(`${databaseHost}/v1/projects/${projectId}/databases/(default)/documents/users/${first.uid}/interviews/${id}`, {
     headers: { Authorization: `Bearer ${first.token}` },
@@ -131,6 +141,7 @@ try {
   assert.equal(savedReport.get('session.status'), 'incomplete')
   assert.equal(savedReport.get('evaluation.statistics.answered'), 1)
   assert.equal((await read<HistoryPage>(await api('/interviews', first.token))).total, 1)
+  assert.equal((await read<Analytics>(await api(analyticsPath, first.token))).total, 0, 'Closing an interview invalidates filtered analytics')
 
   assert.equal((await api('/account', first.token, 'DELETE', { confirmation: 'DELETE' })).status, 200)
   assert.equal((await api('/account', first.token)).status, 401)

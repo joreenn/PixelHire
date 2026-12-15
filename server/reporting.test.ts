@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { interviewConfigSchema, type InterviewSession } from '../shared/contracts.ts'
 import { DemoRepository } from './demo.ts'
+import { reportReadPeriod } from './firestoreRepository.ts'
 import { encodeHistoryCursor, type HistoryEntry, type InterviewRepository } from './persistence.ts'
 import { analytics, history } from './reporting.ts'
 
@@ -26,6 +27,15 @@ function entry(completedAt: string | null): HistoryEntry {
 function dates(date: string) {
   return new URLSearchParams({ from: date, to: date, timezone: 'Asia/Manila' })
 }
+
+it.each([
+  ['2026-03-08T07:59:59Z', '2026-03-07', '2026-03-08T08:00:00Z'],
+  ['2026-03-08T08:00:00Z', '2026-03-08', '2026-03-09T07:00:00Z'],
+  ['2026-11-01T06:59:59Z', '2026-10-31', '2026-11-01T07:00:00Z'],
+  ['2026-11-01T07:00:00Z', '2026-11-01', '2026-11-02T08:00:00Z'],
+])('resets report budgets at Pacific midnight from %s', (now, day, reset) => {
+  expect(reportReadPeriod(Date.parse(now))).toEqual({ day, resetsAt: Date.parse(reset) })
+})
 
 describe('Interview date filters and history pagination', () => {
   it('uses completion day for analytics and start day for interview history across local midnight', async () => {
