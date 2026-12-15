@@ -9,7 +9,7 @@ import { interviewConfigSchema } from '../../shared/contracts'
 import Setup from './Setup'
 
 const { request, loadPreferences } = vi.hoisted(() => ({ request: vi.fn(), loadPreferences: vi.fn() }))
-vi.mock('../lib/api', () => ({ api: request }))
+vi.mock('../lib/api', async importOriginal => ({ ...await importOriginal<typeof import('../lib/api')>(), api: request }))
 vi.mock('../lib/session', () => ({ useSession: () => ({ aiAvailable: false, preview: false }) }))
 vi.mock('../lib/preferences', async importOriginal => ({
   ...await importOriginal<typeof import('../lib/preferences')>(), loadAccountPreferences: loadPreferences,

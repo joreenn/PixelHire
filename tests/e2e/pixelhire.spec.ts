@@ -15,7 +15,7 @@ async function chooseRole(page: Page, search: string, field: RegExp, position: s
   await positions.selectOption({ label: position })
 }
 
-async function startPractice(page: Page) {
+async function reviewPractice(page: Page) {
   const next = page.getByRole('button', { name: 'Continue', exact: true })
   await next.click()
   await expect(page.getByRole('heading', { name: 'Configure your interview' })).toBeVisible()
@@ -27,6 +27,10 @@ async function startPractice(page: Page) {
   await expect(page.getByRole('heading', { name: 'Review and start' })).toBeVisible()
   await expect(page.getByText('Practice uses the question bank and provides a transcript and completion summary.')).toBeVisible()
   await expect(page.getByRole('combobox', { name: 'Practice mode' })).toHaveCount(0)
+}
+
+async function startPractice(page: Page) {
+  await reviewPractice(page)
   await page.getByRole('button', { name: 'Start Interview' }).click()
   await expect(page).toHaveURL(/\/interview\/[a-f0-9-]+$/)
   await expect(page.getByRole('textbox', { name: 'Answer transcript' })).toBeEditable()
@@ -141,6 +145,32 @@ test('custom career can finish all questions and uses a clearly labeled basic re
   await expect(page.getByRole('heading', { name: 'Configure your interview' })).toBeVisible()
   await page.getByRole('button', { name: 'Back', exact: true }).click()
   await expect(page.getByLabel('Custom job position')).toHaveValue('Collections Manager')
+})
+
+test('reuses a saved start request after losing the response and reloading setup', async ({ page }) => {
+  await useDemo(page, '/interview/setup')
+  await page.getByRole('button', { name: /Custom career/ }).click()
+  await page.getByLabel('Custom career field').fill('Museum Collections')
+  await page.getByLabel('Custom job position').fill('Collections Archivist')
+  await reviewPractice(page)
+
+  let created: string | undefined
+  await page.route('**/api/interviews/start', async route => {
+    if (created) { await route.continue(); return }
+    const saved = await route.fetch()
+    expect(saved.ok()).toBeTruthy()
+    created = (await saved.json()).session.id
+    await route.abort()
+  })
+  await page.getByRole('button', { name: 'Start Interview' }).click()
+  await expect(page.getByRole('alert')).toContainText('Could not reach PixelHire')
+  expect(created).toBeTruthy()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Review and start' })).toBeVisible()
+  await page.getByRole('button', { name: 'Start Interview' }).click()
+  await expect(page).toHaveURL(`/interview/${created}`)
+  const history = await page.request.get('/api/interviews?position=Collections%20Archivist')
+  expect(await history.json()).toMatchObject({ total: 1 })
 })
 
 test('role search resets incompatible positions and the mobile wizard remains usable', async ({ page }) => {

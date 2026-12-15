@@ -314,7 +314,7 @@
   color: #38543a;
 }
 
-.ph-answer-heading h2 { margin: 0 0 1px; color: var(--room-paper-ink); font-size: 1.28rem; font-weight: 740; }
+.ph-answer-heading :is(h1, h2) { margin: 0 0 1px; color: var(--room-paper-ink); font-size: 1.28rem; font-weight: 740; }
 .ph-answer-heading p { color: var(--room-paper-muted); }
 .ph-answer-content { display: flex; min-height: 0; flex: 1; flex-direction: column; padding: clamp(16px, 2vw, 23px); }
 .ph-answer-content label { margin-bottom: 8px; color: var(--room-paper-ink); font-size: .88rem; font-weight: 680; }
@@ -373,6 +373,8 @@
 }
 .ph-answer-actions { margin-top: auto; padding: 0 clamp(16px, 2vw, 23px) clamp(16px, 2vw, 23px); }
 .ph-answer-actions > .ph-primary { width: 100%; justify-content: center; }
+.ph-ended-panel { width: min(100%, 38rem); margin: 0 auto; }
+.ph-draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .ph-primary, .ph-secondary, .ph-danger {
   display: inline-flex;

@@ -87,6 +87,7 @@ function renderRoom(fresh = false) {
       <Routes>
         <Route path="/setup" element={<Link to={path} state={{ autoStartCamera: true }}>Start practice</Link>} />
         <Route path={path} element={<InterviewRoom sessionId={id} />} />
+        <Route path={`${path}/results`} element={<h1>Interview results</h1>} />
       </Routes>
     </MemoryRouter>,
   )
@@ -422,6 +423,66 @@ it('refreshes stale progress without submitting the old draft against the new qu
   expect(screen.getByText('Unsaved text from this tab.')).toBeInTheDocument()
   expect(api).toHaveBeenCalledTimes(3)
   expect(api).toHaveBeenLastCalledWith(endpoint, expect.not.objectContaining({ method: 'POST' }))
+})
+
+it('offers to copy an unsent answer when a status refresh finds a closed interview', async () => {
+  const record = report()
+  const draft = 'I would verify the permit records before proceeding.'
+  vi.mocked(api)
+    .mockResolvedValueOnce(record)
+    .mockRejectedValueOnce(new ApiError('Resume the interview before submitting an answer.', 409, 'interview_inactive'))
+    .mockResolvedValueOnce({ ...record, session: { ...record.session, status: 'incomplete' } })
+  renderRoom()
+
+  const answer = await screen.findByRole('textbox', { name: 'Answer transcript' })
+  await waitFor(() => expect(answer).not.toHaveAttribute('readonly'))
+  fireEvent.change(answer, { target: { value: draft } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+
+  expect(await screen.findByRole('heading', { name: 'Interview ended' })).toBeVisible()
+  const preserved = screen.getByRole('textbox', { name: 'Answer draft' }) as HTMLTextAreaElement
+  expect(preserved).toHaveValue(draft)
+  expect(preserved).toHaveAttribute('readonly')
+  fireEvent.click(screen.getByRole('button', { name: 'Copy answer draft' }))
+  expect(preserved).toHaveFocus()
+  expect(preserved.selectionEnd).toBe(draft.length)
+  fireEvent.click(screen.getByRole('link', { name: 'View results' }))
+  expect(await screen.findByRole('heading', { name: 'Interview results' })).toBeVisible()
+})
+
+it.each(['pause', 'resume'] as const)('preserves the draft when %s returns a closed interview', async action => {
+  const record = report()
+  const closed = { ...record, session: { ...record.session, status: 'incomplete' } }
+  vi.mocked(api).mockResolvedValueOnce(record)
+  if (action === 'resume') vi.mocked(api).mockResolvedValueOnce({ ...record, session: { ...record.session, status: 'paused' } })
+  vi.mocked(api).mockResolvedValueOnce(closed)
+  renderRoom()
+  const answer = await screen.findByRole('textbox', { name: 'Answer transcript' })
+  await waitFor(() => expect(answer).not.toHaveAttribute('readonly'))
+  fireEvent.change(answer, { target: { value: 'A draft from before the pause.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Pause interview' }))
+  if (action === 'resume') fireEvent.click(await screen.findByRole('button', { name: /^Resume interview$/i }))
+
+  expect(await screen.findByRole('heading', { name: 'Interview ended' })).toBeVisible()
+  expect(screen.getByRole('textbox', { name: 'Answer draft' })).toHaveValue('A draft from before the pause.')
+  expect(screen.queryByRole('button', { name: 'Submit answer' })).toBeNull()
+  expect(api).toHaveBeenLastCalledWith(`${endpoint}/${action}`, expect.objectContaining({ method: 'POST' }))
+})
+
+it('opens results directly when an answer retry returns its saved answer in a closed interview', async () => {
+  const record = report()
+  const text = 'I would confirm the latest plans.'
+  vi.mocked(api).mockResolvedValueOnce(record).mockResolvedValueOnce({
+    ...record, session: { ...record.session, status: 'incomplete' },
+    answers: [{ id: 'answer-1', questionId: 'question-1', method: 'text', text, durationSeconds: 1, wordCount: 6, skipped: false }],
+  })
+  renderRoom()
+  const answer = await screen.findByRole('textbox', { name: 'Answer transcript' })
+  await waitFor(() => expect(answer).not.toHaveAttribute('readonly'))
+  fireEvent.change(answer, { target: { value: text } })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+  expect(await screen.findByRole('heading', { name: 'Interview results' })).toBeVisible()
+  expect(api).toHaveBeenCalledTimes(2)
 })
 
 it('only rechecks the report when another tab has deleted the interview', async () => {

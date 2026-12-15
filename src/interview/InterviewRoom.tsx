@@ -3,7 +3,7 @@ import {
   Send, SkipForward, Square, UserRound, Video, VideoOff,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigationType } from 'react-router-dom'
 import type { AnswerInput, InterviewDetail, Question } from '../../shared/contracts'
 import { api, ApiError } from '../lib/api'
 import { CameraPreview } from './DeviceTest'
@@ -15,7 +15,7 @@ import './room.css'
 
 type Action = 'answer' | 'skip' | 'pause' | 'resume' | 'complete'
 type Operation = { action: Action; key: string; body?: unknown }
-const staleAnswerCodes = new Set(['already_answered', 'question_changed', 'interview_inactive'])
+const staleSessionCodes = new Set(['already_answered', 'question_changed', 'interview_inactive'])
 const maxAnswerLength = 5_000
 
 function createOperation(action: Action, body?: unknown): Operation {
@@ -77,7 +77,7 @@ function EndDialog({ close, confirm }: { close: () => void; confirm: () => void 
   return (
     <dialog className="ph-end-dialog" ref={dialog} onCancel={(event) => { event.preventDefault(); dismiss() }} aria-labelledby="ph-end-title">
       <h2 id="ph-end-title">End this interview?</h2>
-      <p>Your submitted answers will be saved. Any text still in the answer editor will be discarded.</p>
+      <p>Your submitted answers will be saved. You can copy an unsent draft before opening the report.</p>
       <div className="ph-dialog-actions">
         <button type="button" className="ph-secondary" autoFocus onClick={dismiss}>Keep practicing</button>
         <button type="button" className="ph-danger" onClick={() => { dialog.current?.close(); confirm() }}>End and view results</button>
@@ -86,8 +86,31 @@ function EndDialog({ close, confirm }: { close: () => void; confirm: () => void 
   )
 }
 
+function DraftCopy({ label, text }: { label: string; text: string }) {
+  const field = useRef<HTMLTextAreaElement>(null)
+  const [notice, setNotice] = useState('')
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text)
+      setNotice('Draft copied.')
+    } catch {
+      field.current?.focus()
+      field.current?.select()
+      setNotice('Draft selected. Use your device’s copy command.')
+    }
+  }
+
+  return <div className="ph-answer-content">
+    <label>{label}<textarea ref={field} value={text} readOnly rows={6}/></label>
+    <div className="ph-draft-actions">
+      <button type="button" className="ph-secondary" onClick={() => void copy()}>Copy {label.toLowerCase()}</button>
+      <span role="status">{notice}</span>
+    </div>
+  </div>
+}
+
 function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialCamera: boolean }) {
-  const navigate = useNavigate()
   const endpoint = `/interviews/${encodeURIComponent(sessionId)}`
   const results = `/interview/${encodeURIComponent(sessionId)}/results`
   const [detail, setDetail] = useState<InterviewDetail>()
@@ -188,6 +211,24 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     cancelSpeech()
   }, [cancelSpeech])
 
+  const stopDevices = useCallback(() => {
+    releaseMicrophone()
+    stopCamera()
+  }, [releaseMicrophone, stopCamera])
+
+  const finishIfClosed = useCallback((record: InterviewDetail) => {
+    if (record.session.status === 'in-progress' || record.session.status === 'paused') return false
+    failed.current = undefined
+    reconciling.current = undefined
+    setConfirmEnd(false)
+    setAnswerStarted(null)
+    interruptSpeech()
+    stopDevices()
+    void stopRecognition()
+    move('COMPLETED')
+    return true
+  }, [interruptSpeech, move, stopDevices, stopRecognition])
+
   const playQuestion = useCallback(async (record: InterviewDetail, next: Question, options: { greeting?: boolean; repeat?: boolean; silent?: boolean } = {}) => {
     const config = record.session.config
     const spoken = !options.silent && (config.devices.voice || options.repeat)
@@ -219,11 +260,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
         setMessage(undefined)
         let record = await api<InterviewDetail>(endpoint, { signal: controller.signal })
         if (controller.signal.aborted) return
-        if (!['in-progress', 'paused'].includes(record.session.status)) {
-          move('COMPLETED')
-          navigate(results, { replace: true })
-          return
-        }
+        if (finishIfClosed(record)) return
         move('PRELOADING_ASSETS')
         const nextRecord = record.session.status === 'in-progress' && !currentQuestion(record) && record.answers.length < record.session.config.questionCount
           ? api<InterviewDetail>(`${endpoint}/resume`, { method: 'POST', idempotencyKey: crypto.randomUUID(), signal: controller.signal })
@@ -231,11 +268,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
         const [loaded] = await Promise.all([nextRecord, preloadAvatar(record.session.config.interviewer)])
         if (controller.signal.aborted) return
         record = loaded
-        if (!['in-progress', 'paused'].includes(record.session.status)) {
-          move('COMPLETED')
-          navigate(results, { replace: true })
-          return
-        }
+        if (finishIfClosed(record)) return
         setDetail(record)
         resetClock()
         setBaseDuration(record.session.durationSeconds)
@@ -270,12 +303,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
       interruptSpeech()
       micWanted.current = false
     }
-  }, [clearAnswer, endpoint, initialCamera, interruptSpeech, move, navigate, playQuestion, refresh, resetClock, results, startCamera])
-
-  const stopDevices = () => {
-    releaseMicrophone()
-    stopCamera()
-  }
+  }, [clearAnswer, endpoint, finishIfClosed, initialCamera, interruptSpeech, move, playQuestion, refresh, resetClock, startCamera])
 
   const run = async (initial: Operation, snapshot: InterviewDetail) => {
     const signal = requestScope.current?.signal
@@ -300,9 +328,17 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           method: 'POST', body: operation.body, idempotencyKey: operation.key, signal,
         })
         if (signal.aborted) return
+        // An accepted answer is stored even if the interview has since ended.
+        if (operation.action === 'answer') clearAnswer()
+        if (finishIfClosed(record)) return
+
         setDetail(record)
-        if (operation.action === 'answer' || operation.action === 'skip') clearAnswer()
-        if (operation.action === 'pause') {
+        if (operation.action === 'skip') clearAnswer()
+        if (record.session.status === 'paused') {
+          stopDevices()
+          resetClock()
+          setBaseDuration(record.session.durationSeconds)
+          move('PAUSED')
           failed.current = undefined
           return
         }
@@ -314,7 +350,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           const next = currentQuestion(record)
           if (!next) throw new Error('The next question could not be opened. Retry to recover your saved answer.')
           failed.current = undefined
-          if (operation.action !== 'resume') move('GENERATING_QUESTION')
+          if (operation.action === 'answer' || operation.action === 'skip') move('GENERATING_QUESTION')
           void playQuestion(record, next)
           return
         }
@@ -333,11 +369,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
         closing,
       ])
       if (signal.aborted) return
-      failed.current = undefined
-      clearAnswer()
-      setDetail(completed)
-      move('COMPLETED')
-      navigate(results, { replace: true })
+      if (!finishIfClosed(completed)) throw new Error('The interview is still open. Try ending it again.')
     } catch (error) {
       if (signal.aborted) return
       interruptSpeech()
@@ -352,10 +384,10 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
       }
       stopDevices()
       move('ERROR')
-      if (updatingAnswer && question && error instanceof ApiError &&
-        ([401, 403, 404, 410].includes(error.status) || (error.status === 409 && staleAnswerCodes.has(error.code ?? '')))) {
+      if (error instanceof ApiError &&
+        ([401, 403, 404, 410].includes(error.status) || (error.status === 409 && staleSessionCodes.has(error.code ?? '')))) {
         failed.current = undefined
-        reconciling.current = { questionId: question.id, draft: answer }
+        if (question) reconciling.current = { questionId: question.id, draft: answer }
         setAutoCancelled(true)
         setDetail(undefined)
         setRefresh(previous => previous + 1)
@@ -445,6 +477,20 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const showFinish = Boolean(detail && !question && detail.answers.length >= detail.session.config.questionCount && canAnswer)
   const busy = ['PROCESSING_ANSWER', 'GENERATING_QUESTION', 'COMPLETING', 'INITIALIZING', 'PRELOADING_ASSETS'].includes(phase)
   const warning = message ?? mic.error ?? recognition.error ?? camera.error ?? speech.error
+
+  if (phase === 'COMPLETED') {
+    if (!answer.trim() && !recoveredDraft.trim()) return <Navigate to={results} replace/>
+    return <main className="ph-room">
+      <section className="ph-answer-panel ph-ended-panel" aria-labelledby="ph-ended-title">
+        <div className="ph-answer-heading">
+          <div><h1 id="ph-ended-title">Interview ended</h1><p>Copy your unsent draft before opening the report.</p></div>
+        </div>
+        {answer.trim() && <DraftCopy label="Answer draft" text={answer}/>}
+        {recoveredDraft.trim() && <DraftCopy label="Draft from the previous question" text={recoveredDraft}/>}
+        <div className="ph-answer-actions"><Link to={results} replace className="ph-primary">View results</Link></div>
+      </section>
+    </main>
+  }
 
   return (
     <main className="ph-room">

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AudioLines, BriefcaseBusiness, Check, ChevronLeft, ClipboardCheck, HeartPulse, CodeXml, GraduationCap, Hotel, Plus, Search, Settings2, Sparkles, UserRound, Wrench } from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { categories, devicesSchema, difficulties, experienceLevels, interviewConfigSchema, interviewTypes, languages, personalities, questionCounts, type CareerField, type InterviewConfig, type InterviewDetail, type JobPosition } from '../../shared/contracts'
-import { api } from '../lib/api'
+import { api, ApiError } from '../lib/api'
 import { useSession } from '../lib/session'
 import { devicesFrom, loadAccountPreferences } from '../lib/preferences'
 import { setupDraftKey, suggestedPractice } from '../lib/practice'
@@ -13,6 +13,8 @@ import './workspace.css'
 
 type Draft = InterviewConfig
 type Devices = Draft['devices']
+type StartAttempt = { fingerprint: string; key: string }
+type SavedDraft = { draft: Draft; step: number; customField: boolean; customPosition: boolean; startAttempt?: StartAttempt | null }
 const steps = [
   [BriefcaseBusiness, 'Career', 'Choose your career'],
   [Settings2, 'Format', 'Configure your interview'],
@@ -70,7 +72,7 @@ function SetupWizard({ storageKey, previous }: { storageKey: string; previous?: 
   const navigate = useNavigate()
   const { session, preview, aiAvailable } = useSession()
   const [restored] = useState(() => {
-    try { return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as { draft: Draft; step: number; customField: boolean; customPosition: boolean } | null } catch { return null }
+    try { return JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as SavedDraft | null } catch { return null }
   })
   const [draft, setDraft] = useState<Draft>(() => ({
     ...defaultDraft, mode: aiAvailable ? 'ai' : 'basic', ...previous, ...restored?.draft,
@@ -83,7 +85,8 @@ function SetupWizard({ storageKey, previous }: { storageKey: string; previous?: 
   const [jobSearch, setJobSearch] = useState('')
   const [error, setError] = useState('')
   const [working, setWorking] = useState(false)
-  const operation = useRef<{ fingerprint: string; key: string } | null>(null)
+  const operation = useRef<StartAttempt | null>(restored?.startAttempt ?? null)
+  const request = useRef<AbortController | null>(null)
   const edited = useRef(new Set<keyof Draft>())
   const editedDevices = useRef(new Set<keyof Devices>())
   const userId = session?.user.id
@@ -99,7 +102,7 @@ function SetupWizard({ storageKey, previous }: { storageKey: string; previous?: 
     if (restored || previous) return
     const controller = new AbortController()
     void loadAccountPreferences(userId, 'there', controller.signal).then(({ settings, profile }) => {
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || operation.current) return
       const defaults: Partial<Draft> = {
         careerFieldId: profile.preferred_career_field_id || undefined,
         jobPositionId: profile.preferred_career_field_id ? profile.preferred_job_position_id || undefined : undefined,
@@ -117,9 +120,12 @@ function SetupWizard({ storageKey, previous }: { storageKey: string; previous?: 
     return () => controller.abort()
   }, [previous, restored, userId])
 
-  useEffect(() => {
-    sessionStorage.setItem(storageKey, JSON.stringify({ draft, step, customField, customPosition }))
+  const persistDraft = useCallback(() => {
+    const saved: SavedDraft = { draft, step, customField, customPosition, startAttempt: operation.current }
+    sessionStorage.setItem(storageKey, JSON.stringify(saved))
   }, [customField, customPosition, draft, step, storageKey])
+  useEffect(persistDraft, [persistDraft])
+  useEffect(() => () => request.current?.abort(), [])
 
   function update<K extends keyof Draft>(key: K, value: Draft[K]) {
     edited.current.add(key)
@@ -151,21 +157,39 @@ function SetupWizard({ storageKey, previous }: { storageKey: string; previous?: 
   }
 
   async function start() {
-    if (working) return
+    if (request.current) return
     const parsed = interviewConfigSchema.safeParse({ ...draft, mode: aiAvailable ? draft.mode : 'basic', careerFieldId: customField ? undefined : draft.careerFieldId,
       customCareer: customField ? draft.customCareer : undefined, jobPositionId: customField || customPosition ? undefined : draft.jobPositionId,
       customPosition: customField || customPosition ? draft.customPosition : undefined })
     if (!parsed.success) { setError(parsed.error.issues[0]?.message ?? 'Check your interview configuration.'); return }
-    setWorking(true)
-    setError('')
+    const controller = new AbortController()
+    const { signal } = controller
+    request.current = controller
     const fingerprint = JSON.stringify(parsed.data)
     if (operation.current?.fingerprint !== fingerprint) operation.current = { fingerprint, key: crypto.randomUUID() }
+    setWorking(true)
+    setError('')
     try {
-      const interview = await api<InterviewDetail>('/interviews/start', { method: 'POST', body: parsed.data, idempotencyKey: operation.current.key })
+      persistDraft()
+      const interview = await api<InterviewDetail>('/interviews/start', {
+        method: 'POST', body: parsed.data, idempotencyKey: operation.current.key, signal,
+      })
+      if (signal.aborted) return
+      const { id } = interview.session
+      if (!id) throw new Error('Could not open your interview. Try again.')
       sessionStorage.removeItem(storageKey)
-      navigate(`/interview/${interview.session.id}`, { state: { autoStartCamera: parsed.data.devices.camera } })
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not start your interview.') }
-    finally { setWorking(false) }
+      navigate(`/interview/${id}`, { state: { autoStartCamera: parsed.data.devices.camera } })
+    } catch (cause) {
+      if (signal.aborted) return
+      if (cause instanceof ApiError && cause.code === 'interview_not_found') {
+        operation.current = null
+        persistDraft()
+      }
+      setError(cause instanceof Error ? cause.message : 'Could not start your interview.')
+    } finally {
+      request.current = null
+      if (!signal.aborted) setWorking(false)
+    }
   }
 
   return <div className="workspace-stack workspace-setup"><PageHeading title="New interview">Build a practice session around the role you want.</PageHeading>

@@ -10,7 +10,8 @@ describe('Interview room state', () => {
     expect(canTransition('PAUSED', 'LISTENING')).toBe(true)
     expect(canTransition('PROCESSING_ANSWER', 'GENERATING_QUESTION')).toBe(true)
     expect(canTransition('COMPLETING', 'COMPLETED')).toBe(true)
-    expect(canTransition('PROCESSING_ANSWER', 'PAUSED')).toBe(false)
+    expect(canTransition('PROCESSING_ANSWER', 'PAUSED')).toBe(true)
+    expect(canTransition('PAUSED', 'COMPLETED')).toBe(true)
     expect(canTransition('COMPLETED', 'LISTENING')).toBe(false)
   })
 
