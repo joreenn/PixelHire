@@ -7,6 +7,7 @@ import { api, ApiError } from '../lib/api'
 import { firebaseAuth, firebaseErrorMessage } from '../lib/firebase'
 import { defaultProfile, loadAccountPreferences, loadProfile, saveProfile, saveSettings, type Profile as ProfileData, type Settings as SettingsData } from '../lib/preferences'
 import { clearSetupDrafts } from '../lib/practice'
+import { clearAnswerDrafts } from '../lib/answerDrafts'
 import { useSession } from '../lib/session'
 import { DeviceTest } from '../interview/DeviceTest'
 import { useVoices } from '../interview/speech'
@@ -180,6 +181,7 @@ function AccountActions() {
         if (firebaseAuth.currentUser?.uid !== user.uid) throw new ApiError('Your session changed. Sign in again to continue.', 401)
         await api('/account', { method: 'DELETE', body: { confirmation } })
         clearSetupDrafts(user.uid)
+        clearAnswerDrafts(user.uid)
         if (firebaseAuth.currentUser?.uid === user.uid) await signOut(firebaseAuth).catch(() => undefined)
         navigate('/login', { replace: true, state: { notice: 'Your account was deleted.' } })
       } else {

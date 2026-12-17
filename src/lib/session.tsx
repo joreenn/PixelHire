@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { onIdTokenChanged } from 'firebase/auth'
+import { clearAnswerDrafts, clearInactiveAnswerDrafts } from './answerDrafts'
 import { api, setRequestAccount } from './api'
 import { firebaseAuth } from './firebase'
 import { clearInactiveSetupDrafts } from './practice'
@@ -60,6 +61,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const auth = firebaseAuth
     if (!auth) {
       clearInactiveSetupDrafts()
+      clearInactiveAnswerDrafts()
       return
     }
     let revision = 0
@@ -69,7 +71,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const nextUser = user?.uid ?? null
       const accountChanged = observedUser !== nextUser
       observedUser = nextUser
-      if (accountChanged) clearInactiveSetupDrafts(user?.uid)
+      if (accountChanged) {
+        clearInactiveSetupDrafts(user?.uid)
+        clearInactiveAnswerDrafts(user?.uid)
+      }
       if (!user) {
         setRequestAccount(null)
         setAuthentication({ session: null, loading: false })
@@ -109,7 +114,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     demo: Boolean(health?.demo), aiAvailable: Boolean(health?.aiAvailable),
     preview: Boolean(health?.demo && preview),
     name: session?.user.name || session?.user.email?.split('@')[0] || 'there',
-    setPreview: (value) => { sessionStorage.setItem('pixelhire.preview', String(value)); updatePreview(value) },
+    setPreview: (value) => {
+      sessionStorage.setItem('pixelhire.preview', String(value))
+      if (!value) clearAnswerDrafts()
+      updatePreview(value)
+    },
     theme,
     setTheme: (value) => { localStorage.setItem(key, value); updateTheme({ key, value }) },
   }}>{children}</SessionContext.Provider>

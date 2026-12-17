@@ -5,6 +5,7 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { interviewConfigSchema, type DeviceSettings, type InterviewDetail } from '../../shared/contracts'
 import { api, ApiError } from '../lib/api'
+import { answerDraftKey, readAnswerDrafts } from '../lib/answerDrafts'
 import InterviewRoom from './InterviewRoom'
 import type { RecognitionEvent } from './speech'
 
@@ -120,6 +121,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  sessionStorage.clear()
   sequence.length = 0
   Utterance.current = undefined
   Recognition.active = undefined
@@ -196,6 +198,7 @@ it('allows transcript correction and prevents recognition from overlapping an ex
     body: expect.objectContaining({ questionId: 'question-1', text: 'A bridge project.', method: 'mixed' }),
   }))
   expect(answer).toHaveValue('')
+  expect(readAnswerDrafts(answerDraftKey(undefined, id))).toEqual([])
 })
 
 it('requires a resolved transcript and allows canceling silence-based submission', async () => {
@@ -453,6 +456,26 @@ it('refreshes stale progress without submitting the old draft against the new qu
   expect(screen.getByText('Unsaved text from this tab.')).toBeInTheDocument()
   expect(api).toHaveBeenCalledTimes(3)
   expect(api).toHaveBeenLastCalledWith(endpoint, expect.not.objectContaining({ method: 'POST' }))
+})
+
+it('restores the current question and removes a draft that the server already saved', async () => {
+  const record = report()
+  const key = answerDraftKey(undefined, id)
+  const saved = { questionId: 'question-1', text: 'I would check the site report.', method: 'text' }
+  const draft = { questionId: 'question-2', text: 'I would notify the project lead.', method: 'voice' }
+  sessionStorage.setItem(key, JSON.stringify([saved, draft]))
+  vi.mocked(api).mockResolvedValueOnce({
+    ...record,
+    session: { ...record.session, currentQuestionNumber: 2 },
+    questions: [...record.questions, { ...record.questions[0], id: 'question-2', number: 2 }],
+    answers: [{ ...saved, id: 'answer-1', durationSeconds: 2, wordCount: 6, skipped: false }],
+  })
+
+  renderRoom()
+  const answer = await screen.findByRole('textbox', { name: 'Answer transcript' })
+  await waitFor(() => expect(answer).toHaveValue(draft.text))
+  expect(screen.queryByText('Draft from the previous question')).toBeNull()
+  expect(readAnswerDrafts(key)).toEqual([draft])
 })
 
 it('offers to copy an unsent answer when a status refresh finds a closed interview', async () => {

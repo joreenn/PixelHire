@@ -5,7 +5,9 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, useLocation, useNavigationType } from 'react-router-dom'
 import type { AnswerInput, InterviewDetail, Question } from '../../shared/contracts'
+import { answerDraftKey, readAnswerDrafts, writeAnswerDrafts, type AnswerDraft } from '../lib/answerDrafts'
 import { api, ApiError } from '../lib/api'
+import { useSession } from '../lib/session'
 import { CameraPreview } from './DeviceTest'
 import { characterNames, InterviewerAvatar, preloadAvatar } from './InterviewerAvatar'
 import { useAudioActivity, useMediaDevice } from './media'
@@ -122,6 +124,9 @@ function DraftCopy({ label, text }: { label: string; text: string }) {
 }
 
 function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialCamera: boolean }) {
+  const { session } = useSession()
+  const userId = session?.user.id
+  const draftKey = answerDraftKey(userId, sessionId)
   const endpoint = `/interviews/${encodeURIComponent(sessionId)}`
   const results = `/interview/${encodeURIComponent(sessionId)}/results`
   const [detail, setDetail] = useState<InterviewDetail>()
@@ -136,7 +141,10 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const [autoCancelled, setAutoCancelled] = useState(false)
   const [voiceCaptured, setVoiceCaptured] = useState(false)
   const [refresh, setRefresh] = useState(0)
-  const [recoveredDraft, setRecoveredDraft] = useState('')
+  const [recoveredDrafts, setRecoveredDrafts] = useState<AnswerDraft[]>([])
+  const drafts = useRef<AnswerDraft[] | undefined>(undefined)
+  const activeDraft = useRef<AnswerDraft | undefined>(undefined)
+  const restoredAnswer = useRef(false)
   const typed = useRef(false)
   const micWanted = useRef(false)
   const transcriptionAllowed = useRef(false)
@@ -144,7 +152,6 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const requestScope = useRef<AbortController | null>(null)
   const inFlight = useRef(false)
   const failed = useRef<Operation | undefined>(undefined)
-  const reconciling = useRef<{ questionId: string; draft: string } | undefined>(undefined)
   const utteranceCycle = useRef(0)
 
   const move = useCallback((to: RoomPhase) => {
@@ -153,10 +160,25 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     setPhase(to)
     return true
   }, [])
+  const rememberAnswer = useCallback((draft: AnswerDraft) => {
+    activeDraft.current = draft
+    setAnswer(draft.text)
+    const updated = (drafts.current ?? []).filter(item => item.questionId !== draft.questionId)
+    if (draft.text.trim()) updated.push(draft)
+    drafts.current = updated
+    writeAnswerDrafts(userId, draftKey, updated)
+  }, [draftKey, userId])
+
   const updateVoiceAnswer = useCallback((text: string) => {
+    const draft = activeDraft.current
+    if (!draft) return
     setVoiceCaptured(true)
-    setAnswer((previous) => [previous.trim(), text].filter(Boolean).join(' ').slice(0, maxAnswerLength))
-  }, [])
+    rememberAnswer({
+      questionId: draft.questionId,
+      text: [draft.text.trim(), text].filter(Boolean).join(' ').slice(0, maxAnswerLength),
+      method: typed.current ? 'mixed' : 'voice',
+    })
+  }, [rememberAnswer])
   const { start: startMic, stop: stopMic, ...mic } = useMediaDevice('microphone')
   const releaseMicrophone = useCallback(() => {
     micWanted.current = false
@@ -202,7 +224,9 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     void stopRecognition()
   }, [mic.stream, stopRecognition])
 
-  const clearAnswer = useCallback(() => {
+  const resetAnswer = useCallback(() => {
+    activeDraft.current = undefined
+    restoredAnswer.current = false
     setAnswer('')
     setAnswerStarted(null)
     setAnswerBase(0)
@@ -212,6 +236,32 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     typed.current = false
     resetTiming()
   }, [resetTiming])
+
+  const syncAnswerDrafts = useCallback((record: InterviewDetail, submittedQuestionId?: string) => {
+    const saved = drafts.current ?? readAnswerDrafts(draftKey)
+    const remaining = saved.filter(draft => draft.questionId !== submittedQuestionId && !record.answers.some(answer =>
+      answer.questionId === draft.questionId && answer.text === draft.text.trim() && answer.method === draft.method,
+    ))
+    drafts.current = remaining
+    if (remaining.length !== saved.length) writeAnswerDrafts(userId, draftKey, remaining)
+
+    const questionId = currentQuestion(record)?.id
+    const recovered = remaining.filter(draft => draft.questionId !== questionId)
+    setRecoveredDrafts(recovered)
+    if (activeDraft.current?.questionId !== questionId || questionId === submittedQuestionId) {
+      resetAnswer()
+      if (questionId) {
+        const draft = remaining.find(item => item.questionId === questionId)
+        activeDraft.current = draft ?? { questionId, text: '', method: 'text' }
+        if (draft) {
+          typed.current = draft.method !== 'voice'
+          restoredAnswer.current = true
+          setAnswer(draft.text)
+        }
+      }
+    }
+    return recovered.length > 0
+  }, [draftKey, resetAnswer, userId])
 
   const enterListening = useCallback((record: InterviewDetail) => {
     if (!move('LISTENING')) return
@@ -229,10 +279,10 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     stopCamera()
   }, [releaseMicrophone, stopCamera])
 
-  const finishIfClosed = useCallback((record: InterviewDetail) => {
+  const finishIfClosed = useCallback((record: InterviewDetail, submittedQuestionId?: string) => {
     if (record.session.status === 'in-progress' || record.session.status === 'paused') return false
+    syncAnswerDrafts(record, submittedQuestionId)
     failed.current = undefined
-    reconciling.current = undefined
     setConfirmEnd(false)
     setAnswerStarted(null)
     interruptSpeech()
@@ -240,7 +290,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     void stopRecognition()
     move('COMPLETED')
     return true
-  }, [interruptSpeech, move, stopDevices, stopRecognition])
+  }, [interruptSpeech, move, stopDevices, stopRecognition, syncAnswerDrafts])
 
   const playQuestion = useCallback(async (record: InterviewDetail, next: Question, options: { greeting?: boolean; repeat?: boolean; silent?: boolean } = {}) => {
     const config = record.session.config
@@ -286,13 +336,9 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
         resetClock()
         setBaseDuration(record.session.durationSeconds)
         const next = currentQuestion(record)
-        const recovery = reconciling.current
-        if (recovery && (next ? next.id !== recovery.questionId : record.answers.some(item => item.questionId === recovery.questionId))) {
-          clearAnswer()
-          setRecoveredDraft(recovery.draft)
+        if (syncAnswerDrafts(record)) {
           setMessage('Saved progress changed. You can continue from the current question.')
         }
-        reconciling.current = undefined
         if (record.session.status === 'paused') { move('PAUSED'); return }
         if (initialCamera && record.session.config.devices.camera && !cameraWasRequested.current) {
           cameraWasRequested.current = true
@@ -316,7 +362,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
       interruptSpeech()
       micWanted.current = false
     }
-  }, [clearAnswer, endpoint, finishIfClosed, initialCamera, interruptSpeech, move, playQuestion, refresh, resetClock, startCamera])
+  }, [endpoint, finishIfClosed, initialCamera, interruptSpeech, move, playQuestion, refresh, resetClock, startCamera, syncAnswerDrafts])
 
   const run = async (initial: Operation, snapshot: InterviewDetail) => {
     const signal = requestScope.current?.signal
@@ -341,12 +387,13 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           method: 'POST', body: operation.body, idempotencyKey: operation.key, signal,
         })
         if (signal.aborted) return
-        // An accepted answer is stored even if the interview has since ended.
-        if (operation.action === 'answer') clearAnswer()
-        if (finishIfClosed(record)) return
+        const submittedQuestionId = operation.action === 'answer' || operation.action === 'skip'
+          ? (operation.body as Pick<AnswerInput, 'questionId'>).questionId : undefined
+        // Keep unsent text if a skip returns an interview that closed in another tab.
+        if (finishIfClosed(record, operation.action === 'answer' ? submittedQuestionId : undefined)) return
 
+        syncAnswerDrafts(record, submittedQuestionId)
         setDetail(record)
-        if (operation.action === 'skip') clearAnswer()
         if (record.session.status === 'paused') {
           stopDevices()
           resetClock()
@@ -400,7 +447,6 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
       if (error instanceof ApiError &&
         ([401, 403, 404, 410].includes(error.status) || (error.status === 409 && staleSessionCodes.has(error.code ?? '')))) {
         failed.current = undefined
-        if (question) reconciling.current = { questionId: question.id, draft: answer }
         setAutoCancelled(true)
         setDetail(undefined)
         setRefresh(previous => previous + 1)
@@ -417,8 +463,8 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     if (!detail || !question || !canAnswer || !skip && (!answer.trim() || recognition.interim)) return
     const elapsed = answerStarted === null ? 0 : (Date.now() - answerStarted) / 1_000
     const durationSeconds = Math.min(7_200, Math.floor(answerBase + elapsed))
-    const method: AnswerInput['method'] = voiceCaptured ? typed.current ? 'mixed' : 'voice' : 'text'
-    const measured = method === 'voice' && answer.length < maxAnswerLength ? speechDuration() : undefined
+    const method = activeDraft.current?.method ?? 'text'
+    const measured = method === 'voice' && !restoredAnswer.current && answer.length < maxAnswerLength ? speechDuration() : undefined
     const measuredSpeech = measured !== undefined && measured <= durationSeconds ? { speechDurationSeconds: measured } : {}
     const common = { questionId: question.id, durationSeconds }
     void run(createOperation(skip ? 'skip' : 'answer', skip ? common : { ...common, text: answer, method, ...measuredSpeech }), detail)
@@ -497,14 +543,14 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const warning = message ?? mic.error ?? recognition.error ?? camera.error ?? speech.error
 
   if (phase === 'COMPLETED') {
-    if (!answer.trim() && !recoveredDraft.trim()) return <Navigate to={results} replace/>
+    if (!answer.trim() && !recoveredDrafts.length) return <Navigate to={results} replace/>
     return <main className="ph-room">
       <section className="ph-answer-panel ph-ended-panel" aria-labelledby="ph-ended-title">
         <div className="ph-answer-heading">
           <div><h1 id="ph-ended-title">Interview ended</h1><p>Copy your unsent draft before opening the report.</p></div>
         </div>
         {answer.trim() && <DraftCopy label="Answer draft" text={answer}/>}
-        {recoveredDraft.trim() && <DraftCopy label="Draft from the previous question" text={recoveredDraft}/>}
+        {recoveredDrafts.map(draft => <DraftCopy key={draft.questionId} label="Draft from the previous question" text={draft.text}/>)}
         <div className="ph-answer-actions"><Link to={results} replace className="ph-primary">View results</Link></div>
       </section>
     </main>
@@ -583,13 +629,18 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
             <textarea id="ph-answer-field" value={answer} maxLength={maxAnswerLength} readOnly={!canAnswer || !question} rows={8}
               placeholder="Your answer will appear here. You can also type it yourself."
               onFocus={() => { if (phase === 'LISTENING') move('ANSWER_REVIEW') }}
-              onChange={(event) => { typed.current = true; setAnswer(event.target.value) }} aria-describedby="ph-answer-hint" />
+              onChange={(event) => {
+                const draft = activeDraft.current
+                if (!draft) return
+                typed.current = true
+                rememberAnswer({ ...draft, text: event.target.value, method: draft.method === 'voice' ? 'mixed' : draft.method })
+              }} aria-describedby="ph-answer-hint" />
             {recognition.interim && <p className="ph-interim" aria-live="off"><em>{recognition.interim}</em></p>}
             <div className="ph-answer-meta"><span id="ph-answer-hint">{recognition.interim ? 'Listening for the rest of your answer…' : 'Review your answer before submitting.'}</span><span>{answer.length.toLocaleString()} / 5,000</span></div>
-            {recoveredDraft && <details className="ph-recovered-draft">
+            {recoveredDrafts.map(draft => <details key={draft.questionId} className="ph-recovered-draft">
               <summary>Draft from the previous question</summary>
-              <p>{recoveredDraft}</p>
-            </details>}
+              <p>{draft.text}</p>
+            </details>)}
             <div className="ph-audio-row">
               <span className="ph-audio-meter" role="img" data-active={Boolean(mic.stream) || undefined} aria-label={mic.stream ? !audioMeterAvailable ? 'Microphone active' : quiet ? 'Microphone quiet' : 'Sound detected' : 'Microphone muted'}>
                 {Array.from({ length: 13 }, (_, index) => <i key={index} style={{ height: `${6 + (index % 4) * 2 + Math.max(0, level * 22 - Math.abs(index - 6) * 2)}px` }} />)}

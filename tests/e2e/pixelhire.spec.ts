@@ -76,12 +76,14 @@ test('healthcare session, pause/resume, refresh recovery, transcript and deletio
   await expect(page.getByRole('heading', { name: 'Medical Technologist' })).toBeVisible()
   await expect(page.getByText('Question 1 of 5')).toBeVisible()
   await expect(page.getByText('Question bank', { exact: true }).first()).toBeVisible()
+  const answer = 'I would verify the quality control record and document an issue before reporting a result.'
+  const transcript = page.getByRole('textbox', { name: 'Answer transcript' })
+  await transcript.fill(answer)
   await page.getByRole('button', { name: 'Pause interview', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Resume interview', exact: true })).toBeVisible()
   await page.reload()
   await page.getByRole('button', { name: 'Resume interview', exact: true }).click()
-  const answer = 'I would verify the quality control record and document an issue before reporting a result.'
-  await page.getByRole('textbox', { name: 'Answer transcript' }).fill(answer)
+  await expect(transcript).toHaveValue(answer)
   await page.getByRole('button', { name: 'Submit answer' }).click()
   await expect(page.getByText('Question 2 of 5')).toBeVisible()
   await page.reload()
