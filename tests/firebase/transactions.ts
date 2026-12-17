@@ -6,6 +6,7 @@ import { interviewConfigSchema, type InterviewSession, type Question } from '../
 import { FirestoreRepository, reportReadLimits, reportReadPeriod } from '../../server/firestoreRepository.ts'
 import { ApiError } from '../../server/http.ts'
 import { decodeHistoryCursor, type OperationLease } from '../../server/persistence.ts'
+import { practiceIdleLimitSeconds } from '../../server/practiceTime.ts'
 import { planQuestions } from '../../server/questions.ts'
 
 async function claim(repo: FirestoreRepository, key: string, id: string, type: 'session_mutex' | 'start'): Promise<OperationLease> {
@@ -93,11 +94,15 @@ export async function verifyFirestoreTransactions(db: Firestore) {
     }
     const next: Question = { ...opening, id: randomUUID(), number: 2, text: 'How would you document the condition of an item?', category: starts[0].plannedCategories[1] }
     await first.saveQuestion(starts[0].id, opening, null, lockA)
+    const inactiveSince = new Date(Date.now() - 12 * 3_600_000).toISOString()
+    await db.doc(`users/${uidA}/interviews/${starts[0].id}`).update({ activeSince: inactiveSince })
     await first.saveAnswer(starts[0].id, {
       id: randomUUID(), questionId: opening.id, text: 'I enjoy collections work.', method: 'text', durationSeconds: 1, wordCount: 4, skipped: false,
     }, lockA)
     await first.saveQuestion(starts[0].id, next, opening.id, lockA)
     const advanced = await first.session(starts[0].id)
+    assert.equal(advanced?.session.durationSeconds, practiceIdleLimitSeconds)
+    assert.notEqual(advanced?.activeSince, inactiveSince, 'Saving an answer starts a new active interval atomically')
     assert.equal(advanced?.questions[1].id, next.id)
     assert.equal(advanced?.session.currentQuestionNumber, 2, 'Question creation must persist the current question number in the same transaction')
 

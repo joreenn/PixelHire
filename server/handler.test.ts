@@ -9,6 +9,7 @@ import { DemoRepository } from './demo.ts'
 import { fetchHandler, handler } from './handler.ts'
 import { ApiError } from './http.ts'
 import type { InterviewRepository } from './persistence.ts'
+import { practiceIdleLimitSeconds } from './practiceTime.ts'
 import { basicEvaluation } from './scoring.ts'
 
 const firebase = vi.hoisted(() => ({ services: vi.fn(), repository: vi.fn(), gemini: null as { key: string; model: string } | null }))
@@ -98,7 +99,7 @@ describe('PixelHire HTTP API', () => {
     expect((await nodeRequest(`interviews/${id}/resume`)).body.session.status).toBe('in-progress')
   })
 
-  it('pauses an interview active for more than one day using server time', async () => {
+  it('pauses an interview after more than one idle day using the capped server clock', async () => {
     const detail = await start()
     const id = detail.session.id
     const repository = new DemoRepository()
@@ -108,7 +109,7 @@ describe('PixelHire HTTP API', () => {
     expect(response.status).toBe(200)
     const paused = await response.json() as InterviewDetail
     expect(paused.session.status).toBe('paused')
-    expect(paused.session.durationSeconds).toBeGreaterThanOrEqual(86_500)
+    expect(paused.session.durationSeconds).toBe(practiceIdleLimitSeconds)
   })
 
   it('requires verified auth even when demo was requested in a Vercel environment', async () => {

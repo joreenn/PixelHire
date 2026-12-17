@@ -9,6 +9,7 @@ import {
   type HistoryReadWindow, type InterviewRepository, type OperationClaim, type OperationLease, type StoredDetail,
 } from './persistence.ts'
 import { ApiError } from './http.ts'
+import { activePracticeTime } from './practiceTime.ts'
 
 const sessions = new Map<string, StoredDetail>()
 const operations = new Map<string, { fingerprint: string; status: 'pending' | 'finished' | 'claimed'; lease: string; expires: number }>()
@@ -45,8 +46,11 @@ export class DemoRepository implements InterviewRepository {
     const record = sessions.get(id)
     if (!record || record.answers.some((item) => item.questionId === answer.questionId)) return
     const currentQuestionNumber = record.answers.length + 1
+    const acceptedAt = Date.now()
     record.answers.push(structuredClone(answer))
     record.session.currentQuestionNumber = currentQuestionNumber
+    record.session.durationSeconds += activePracticeTime(record.activeSince, acceptedAt).elapsedSeconds
+    record.activeSince = new Date(acceptedAt).toISOString()
   }
 
   async saveEvaluation(id: string, evaluation: Evaluation) {

@@ -4,6 +4,7 @@ import type { ServerConfig } from './config.ts'
 import { generateEvaluation, generateQuestion, hasEvaluationEvidence } from './gemini.ts'
 import { ApiError } from './http.ts'
 import type { InterviewRepository, OperationLease, StoredDetail } from './persistence.ts'
+import { activePracticeTime } from './practiceTime.ts'
 import { fallbackQuestion, planQuestions } from './questions.ts'
 import { basicEvaluation, countWords, speechStatistics } from './scoring.ts'
 
@@ -21,10 +22,6 @@ function missingBasicReport(detail: InterviewDetail) {
 function stableId(input: string) {
   const bytes = hash(input)
   return `${bytes.slice(0, 8)}-${bytes.slice(8, 12)}-5${bytes.slice(13, 16)}-a${bytes.slice(17, 20)}-${bytes.slice(20, 32)}`
-}
-
-function elapsed(since: string | null) {
-  return since ? Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 1000)) : 0
 }
 
 export class Interviews {
@@ -56,7 +53,15 @@ export class Interviews {
     if (open(detail.session) && config.customPosition && question?.source === 'bank') {
       detail.notice = 'The question bank uses general practice questions for custom positions.'
     }
-    detail.session.durationSeconds += elapsed(activeSince)
+    if (detail.session.status === 'in-progress') {
+      const { elapsedSeconds, remainingSeconds } = activePracticeTime(activeSince)
+      detail.session.durationSeconds += elapsedSeconds
+      if (remainingSeconds > 0) detail.activeSecondsRemaining = remainingSeconds
+      else {
+        detail.session.status = 'paused'
+        detail.notice = 'Practice time paused due to inactivity. Resume to continue.'
+      }
+    }
     detail.evaluation = detail.evaluation
       ? { ...detail.evaluation, statistics: speechStatistics(detail.answers, config.questionCount) }
       : missingBasicReport(detail) ?? null
@@ -192,7 +197,7 @@ export class Interviews {
       const detail = await this.stored(id)
       if (detail.session.status === 'in-progress') {
         await this.repo.update({
-          ...detail.session, status: 'paused', durationSeconds: detail.session.durationSeconds + elapsed(detail.activeSince),
+          ...detail.session, status: 'paused', durationSeconds: detail.session.durationSeconds + activePracticeTime(detail.activeSince).elapsedSeconds,
         }, null, lease)
       }
       return this.detail(id)
@@ -202,8 +207,12 @@ export class Interviews {
   async resume(id: string) {
     return this.locked(id, async (lease) => {
       let detail = await this.stored(id)
-      if (detail.session.status === 'paused') {
-        await this.repo.update({ ...detail.session, status: 'in-progress' }, now(), lease)
+      const { session } = detail
+      const resumedAt = Date.now()
+      const active = activePracticeTime(detail.activeSince, resumedAt)
+      if (session.status === 'paused' || (session.status === 'in-progress' && active.remainingSeconds === 0)) {
+        const durationSeconds = session.durationSeconds + (session.status === 'in-progress' ? active.elapsedSeconds : 0)
+        await this.repo.update({ ...session, status: 'in-progress', durationSeconds }, new Date(resumedAt).toISOString(), lease)
         detail = await this.stored(id)
       }
       if (detail.session.status === 'in-progress') await this.prepare(detail, lease)
@@ -218,9 +227,11 @@ export class Interviews {
         if (retry || (!early && detail.answers.length < detail.session.config.questionCount)) {
           throw new ApiError(409, 'interview_not_finished', 'Answer or skip the remaining questions, or end the interview early.')
         }
+        const completedAt = Date.now()
+        const elapsedSeconds = detail.session.status === 'in-progress' ? activePracticeTime(detail.activeSince, completedAt).elapsedSeconds : 0
         const session: InterviewSession = {
-          ...detail.session, status: early ? 'incomplete' : 'completed-without-evaluation', completedAt: now(),
-          durationSeconds: detail.session.durationSeconds + elapsed(detail.activeSince),
+          ...detail.session, status: early ? 'incomplete' : 'completed-without-evaluation', completedAt: new Date(completedAt).toISOString(),
+          durationSeconds: detail.session.durationSeconds + elapsedSeconds,
         }
         await this.repo.update(session, null, lease, missingBasicReport({ ...detail, session }))
         detail = await this.stored(id)

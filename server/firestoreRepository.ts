@@ -9,6 +9,7 @@ import {
   type HistoryEntry, type HistoryPageOptions, type HistoryReadWindow, type InterviewRepository, type OperationClaim,
   type OperationLease, type StoredDetail,
 } from './persistence.ts'
+import { activePracticeTime } from './practiceTime.ts'
 
 const leaseMs = 150_000
 const projectUsageCollection = 'projectDailyUsage'
@@ -321,13 +322,19 @@ export class FirestoreRepository implements InterviewRepository {
   }
 
   async saveAnswer(id: string, answer: Answer, lease: OperationLease) {
-    await this.mutateSession(id, lease, (tx, ref, { session, questions, answers }) => {
+    await this.mutateSession(id, lease, (tx, ref, { session, questions, answers, activeSince }) => {
       if (answers.some((item) => item.questionId === answer.questionId)) return
       const currentQuestionNumber = answers.length + 1
       if (session.status !== 'in-progress' || !questions.some((item) => item.id === answer.questionId && item.number === currentQuestionNumber)) {
         throw new ApiError(409, 'question_changed', 'The current question changed. Reload your interview to continue.')
       }
-      tx.update(ref, { answers: [...answers, answer], 'session.currentQuestionNumber': currentQuestionNumber })
+      const acceptedAt = Date.now()
+      tx.update(ref, {
+        answers: [...answers, answer], 'session.currentQuestionNumber': currentQuestionNumber,
+        'session.durationSeconds': session.durationSeconds + activePracticeTime(activeSince, acceptedAt).elapsedSeconds,
+        activeSince: new Date(acceptedAt).toISOString(),
+      })
+      this.touchReports(tx)
     })
   }
 

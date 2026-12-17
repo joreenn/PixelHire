@@ -118,6 +118,32 @@ test('healthcare session, pause/resume, refresh recovery, transcript and deletio
   await expect(page.getByRole('heading', { name: 'No interviews found' })).toBeVisible()
 })
 
+test('returning to an interview ended in another tab offers the unsent draft', async ({ context, page, request }) => {
+  await useDemo(page, '/interview/setup')
+  await chooseRole(page, 'healthcare', /Healthcare and Medical Sciences/, 'Medical Technologist')
+  await startPractice(page)
+  const room = new URL(page.url()).pathname
+  const draft = 'I would verify the laboratory records before reporting a result.'
+  await page.getByRole('textbox', { name: 'Answer transcript' }).fill(draft)
+
+  const other = await context.newPage()
+  try {
+    await useDemo(other, room)
+    await other.getByRole('button', { name: 'End interview', exact: true }).click()
+    await other.getByRole('button', { name: 'End and view results' }).click()
+    await expect(other).toHaveURL(`${room}/results`)
+
+    await page.bringToFront()
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByRole('heading', { name: 'Interview ended' })).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Answer draft' })).toHaveValue(draft)
+    await expect(page.getByRole('button', { name: 'Copy answer draft' })).toBeEnabled()
+  } finally {
+    await other.close()
+    await request.delete(`/api${room.replace('/interview/', '/interviews/')}`)
+  }
+})
+
 test('custom career can finish all questions and uses a clearly labeled basic report', async ({ page }) => {
   await useDemo(page, '/interview/setup')
   await page.getByRole('button', { name: /Custom career/ }).click()

@@ -151,6 +151,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const cameraWasRequested = useRef(false)
   const requestScope = useRef<AbortController | null>(null)
   const inFlight = useRef(false)
+  const actionVersion = useRef(0)
   const failed = useRef<Operation | undefined>(undefined)
   const utteranceCycle = useRef(0)
 
@@ -202,13 +203,20 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const [answerBase, setAnswerBase] = useState(0)
   const [answerDisplay, setAnswerDisplay] = useState(0)
   const [baseDuration, setBaseDuration] = useState(0)
+  const practiceDuration = baseDuration + Math.min(wholeClock.seconds, detail?.activeSecondsRemaining ?? Infinity)
 
-  const pauseAnswerClock = () => {
+  const showRecord = useCallback((record: InterviewDetail) => {
+    setDetail(record)
+    resetClock()
+    setBaseDuration(record.session.durationSeconds)
+  }, [resetClock])
+
+  const pauseAnswerClock = useCallback(() => {
     if (answerStarted === null) return
     const elapsed = (Date.now() - answerStarted) / 1_000
     setAnswerBase((previous) => previous + elapsed)
     setAnswerStarted(null)
-  }
+  }, [answerStarted])
 
   useEffect(() => {
     if (answerStarted === null) { setAnswerDisplay(Math.floor(answerBase)); return }
@@ -284,6 +292,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     syncAnswerDrafts(record, submittedQuestionId)
     failed.current = undefined
     setConfirmEnd(false)
+    setConfirmMicrophone(false)
     setAnswerStarted(null)
     interruptSpeech()
     stopDevices()
@@ -332,9 +341,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
         if (controller.signal.aborted) return
         record = loaded
         if (finishIfClosed(record)) return
-        setDetail(record)
-        resetClock()
-        setBaseDuration(record.session.durationSeconds)
+        showRecord(record)
         const next = currentQuestion(record)
         if (syncAnswerDrafts(record)) {
           setMessage('Saved progress changed. You can continue from the current question.')
@@ -362,12 +369,63 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
       interruptSpeech()
       micWanted.current = false
     }
-  }, [endpoint, finishIfClosed, initialCamera, interruptSpeech, move, playQuestion, refresh, resetClock, startCamera, syncAnswerDrafts])
+  }, [endpoint, finishIfClosed, initialCamera, interruptSpeech, move, playQuestion, refresh, showRecord, startCamera, syncAnswerDrafts])
+
+  useEffect(() => {
+    if (!detail) return
+    let checking = false
+    let listening = true
+    const shown = detail
+
+    async function checkSession() {
+      const signal = requestScope.current?.signal
+      const phase = phaseRef.current
+      if (!signal || signal.aborted || document.hidden || checking || inFlight.current ||
+        ['IDLE', 'INITIALIZING', 'PRELOADING_ASSETS', 'COMPLETING', 'COMPLETED', 'ERROR'].includes(phase)) return
+      checking = true
+      const version = actionVersion.current
+      try {
+        const record = await api<InterviewDetail>(endpoint, { signal })
+        // A room action may have saved newer state while the read was in flight.
+        if (!listening || signal.aborted || inFlight.current || version !== actionVersion.current) return
+        if (finishIfClosed(record)) return
+
+        const next = currentQuestion(record)
+        if (record.session.status === 'in-progress' && !next && record.answers.length < record.session.config.questionCount) return
+        showRecord(record)
+        if (record.session.status === shown.session.status && next?.id === currentQuestion(shown)?.id) return
+
+        interruptSpeech()
+        pauseAnswerClock()
+        stopDevices()
+        void stopRecognition()
+        setConfirmEnd(false)
+        setConfirmMicrophone(false)
+        setMessage(syncAnswerDrafts(record) ? 'Saved progress changed. Your unsent draft is available below.' : undefined)
+        if (record.session.status === 'paused') move('PAUSED')
+        else enterListening(record)
+      } catch {
+        // Keep the room usable if a background check fails. Room actions still reconcile with the server.
+      } finally {
+        checking = false
+      }
+    }
+
+    const onReturn = () => { void checkSession() }
+    window.addEventListener('focus', onReturn)
+    document.addEventListener('visibilitychange', onReturn)
+    return () => {
+      listening = false
+      window.removeEventListener('focus', onReturn)
+      document.removeEventListener('visibilitychange', onReturn)
+    }
+  }, [detail, endpoint, enterListening, finishIfClosed, interruptSpeech, move, pauseAnswerClock, showRecord, stopDevices, stopRecognition, syncAnswerDrafts])
 
   const run = async (initial: Operation, snapshot: InterviewDetail) => {
     const signal = requestScope.current?.signal
     if (!signal || signal.aborted || inFlight.current) return
     inFlight.current = true
+    actionVersion.current++
     let operation = initial
     let record = snapshot
     const phases: Partial<Record<Action, RoomPhase>> = { answer: 'PROCESSING_ANSWER', skip: 'PROCESSING_ANSWER', pause: 'PAUSED', complete: 'COMPLETING' }
@@ -393,11 +451,9 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
         if (finishIfClosed(record, operation.action === 'answer' ? submittedQuestionId : undefined)) return
 
         syncAnswerDrafts(record, submittedQuestionId)
-        setDetail(record)
+        showRecord(record)
         if (record.session.status === 'paused') {
           stopDevices()
-          resetClock()
-          setBaseDuration(record.session.durationSeconds)
           move('PAUSED')
           failed.current = undefined
           return
@@ -568,7 +624,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           </div>
         </div>
         {detail && <div className="ph-room-progress">
-          <span className="ph-room-clock"><Clock3 size={15} /> {formatClock(baseDuration + wholeClock.seconds)}</span>
+          <span className="ph-room-clock"><Clock3 size={15} /> {formatClock(practiceDuration)}</span>
           <span>Question {Math.min(activeNumber, questionCount ?? 1)} of {questionCount}</span>
           <progress max={questionCount} value={Math.min(activeNumber, questionCount ?? 1)} aria-label="Interview question progress" />
         </div>}

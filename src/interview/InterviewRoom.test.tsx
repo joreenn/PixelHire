@@ -253,7 +253,8 @@ it('waits for a fresh visible countdown before submitting a voice answer', async
   expect(screen.queryByRole('button', { name: 'Cancel auto-submit' })).not.toBeInTheDocument()
   await act(async () => { await vi.advanceTimersByTimeAsync(200) })
   expect(screen.getByText('Submitting in 3s')).toBeVisible()
-  expect(api).toHaveBeenCalledTimes(1)
+  expect(api).toHaveBeenLastCalledWith(endpoint, expect.not.objectContaining({ method: 'POST' }))
+  expect(api).toHaveBeenCalledTimes(2)
   await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
   expect(api).toHaveBeenLastCalledWith(`${endpoint}/answer`, expect.objectContaining({ method: 'POST' }))
 })
@@ -364,6 +365,38 @@ it('aborts the pending room operation and releases both streams when unmounted',
   expect(Recognition.active).toBeUndefined()
   await act(async () => { lateResponse(record) })
   expect(Recognition.active).toBeUndefined()
+  expect(api).toHaveBeenCalledTimes(2)
+})
+
+it('stops capture and offers the unsent draft when returning to an interview ended in another tab', async () => {
+  mockAudio()
+  const stopCamera = vi.fn()
+  const stopMic = vi.fn()
+  getUserMedia.mockImplementation(async constraints => ({
+    active: true,
+    getTracks: () => [{ stop: constraints.video ? stopCamera : stopMic, addEventListener: vi.fn() }],
+  }) as unknown as MediaStream)
+  const record = report({ microphone: true })
+  vi.mocked(api).mockResolvedValueOnce(record)
+    .mockResolvedValueOnce({ ...record, session: { ...record.session, status: 'incomplete' } })
+  renderRoom()
+  fireEvent.click(await screen.findByRole('button', { name: 'Start microphone' }))
+  approveTranscription()
+  await waitFor(() => expect(Recognition.active).toBeDefined())
+  fireEvent.click(screen.getByRole('button', { name: 'Enable camera' }))
+  expect(await screen.findByLabelText('Your local camera preview')).toBeVisible()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Answer transcript' }), { target: { value: 'My unsent answer.' } })
+
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  expect(await screen.findByRole('heading', { name: 'Interview ended' })).toBeVisible()
+  expect(screen.getByRole('textbox', { name: 'Answer draft' })).toHaveValue('My unsent answer.')
+  expect(screen.getByRole('button', { name: 'Copy answer draft' })).toBeEnabled()
+  expect(Recognition.active).toBeUndefined()
+  expect(stopMic).toHaveBeenCalledOnce()
+  expect(stopCamera).toHaveBeenCalledOnce()
   expect(api).toHaveBeenCalledTimes(2)
 })
 

@@ -3,6 +3,7 @@ import { interviewConfigSchema, type InterviewDetail } from '../shared/contracts
 import { config } from './config.ts'
 import { DemoRepository } from './demo.ts'
 import { Interviews } from './interviews.ts'
+import { practiceIdleLimitSeconds } from './practiceTime.ts'
 import { basicEvaluation } from './scoring.ts'
 
 const input = interviewConfigSchema.parse({ customCareer: 'Conservation', customPosition: 'Collections assistant' })
@@ -20,6 +21,40 @@ async function answer(started: InterviewDetail, method: 'voice' | 'mixed' | 'tex
 beforeEach(async () => {
   await repository.deleteAccount()
   vi.restoreAllMocks()
+})
+
+it('preserves active time across answers and caps an inactive interval before resuming', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    const startedAt = Date.parse('2026-12-18T02:00:00Z')
+    vi.setSystemTime(startedAt)
+    const started = await service.start(input, crypto.randomUUID())
+    const id = started.session.id
+
+    vi.setSystemTime(startedAt + 45_000)
+    expect((await answer(started, 'text')).session.durationSeconds).toBe(45)
+
+    const resumedAt = Date.now() + 12 * 3_600_000
+    vi.setSystemTime(resumedAt)
+    const cappedDuration = 45 + practiceIdleLimitSeconds
+    expect((await service.detail(id)).session).toMatchObject({ status: 'paused', durationSeconds: cappedDuration })
+    expect((await repository.session(id))?.session.durationSeconds).toBe(45)
+    expect(await service.resume(id)).toMatchObject({
+      session: { status: 'in-progress', durationSeconds: cappedDuration },
+      activeSecondsRemaining: practiceIdleLimitSeconds,
+    })
+
+    // A duplicate submission acknowledges the stored answer without restarting the clock.
+    vi.setSystemTime(resumedAt + 20_000)
+    expect((await answer(started, 'text')).session.durationSeconds).toBe(cappedDuration + 20)
+    expect((await repository.session(id))?.session.durationSeconds).toBe(cappedDuration)
+    vi.setSystemTime(resumedAt + 35_000)
+    expect((await service.pause(id)).session.durationSeconds).toBe(cappedDuration + 35)
+    vi.setSystemTime(Date.now() + 12 * 3_600_000)
+    expect((await service.complete(id, true, false)).session.durationSeconds).toBe(cappedDuration + 35)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 describe('Saved interview reports', () => {

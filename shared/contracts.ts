@@ -163,6 +163,7 @@ export interface InterviewDetail {
   answers: Answer[]
   evaluation: Evaluation | null
   evaluationAvailability?: EvaluationAvailability
+  activeSecondsRemaining?: number
   notice?: string
 }
 
