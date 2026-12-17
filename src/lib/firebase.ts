@@ -1,4 +1,5 @@
 import { getApps, initializeApp } from 'firebase/app'
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check'
 import {
   browserLocalPersistence, browserSessionPersistence, connectAuthEmulator, getAuth, indexedDBLocalPersistence, initializeAuth,
 } from 'firebase/auth'
@@ -25,7 +26,12 @@ function initializeFirebase() {
   }
   const existing = getApps().find(app => app.name === 'pixelhire')
   if (existing) return getAuth(existing)
-  const auth = initializeAuth(initializeApp(config, 'pixelhire'), {
+  const app = initializeApp(config, 'pixelhire')
+  const siteKey = (import.meta.env.VITE_FIREBASE_APP_CHECK_SITE_KEY as string | undefined)?.trim()
+  if (!emulatorOrigin && siteKey) {
+    initializeAppCheck(app, { provider: new ReCaptchaV3Provider(siteKey), isTokenAutoRefreshEnabled: true })
+  }
+  const auth = initializeAuth(app, {
     persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence],
   })
   if (emulatorOrigin) connectAuthEmulator(auth, emulatorOrigin, { disableWarnings: true })
@@ -46,7 +52,6 @@ const messages: Record<string, string> = {
   'auth/invalid-email': 'Enter a valid email address.',
   'auth/wrong-password': 'The email or password is incorrect.',
   'auth/user-not-found': 'The email or password is incorrect.',
-  'auth/email-already-in-use': 'An account already uses that email. Sign in or reset your password.',
   'auth/weak-password': 'Use a stronger password that meets the account requirements.',
   'auth/password-does-not-meet-requirements': 'Use a stronger password that meets the account requirements.',
   'auth/network-request-failed': 'Could not reach the account service. Check your connection and try again.',

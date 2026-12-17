@@ -451,7 +451,7 @@
 
 .ph-auto-submit { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; color: var(--room-paper-ink); font-size: .83rem; }
 .ph-auto-submit button { min-height: 44px; padding: 0; border: 0; background: transparent; color: #38583c; text-decoration: underline; cursor: pointer; }
-.ph-end-dialog {
+.ph-room-dialog {
   position: fixed;
   inset: 0;
   width: min(calc(100% - 32px), 425px);
@@ -464,9 +464,9 @@
   color: var(--room-fg);
 }
 
-.ph-end-dialog::backdrop { background: #0b1710d3; }
-.ph-end-dialog h2 { margin: 0; color: var(--room-fg); font-size: 1.25rem; }
-.ph-end-dialog p { margin: 9px 0 18px; color: var(--room-muted); font-size: .92rem; line-height: 1.5; }
+.ph-room-dialog::backdrop { background: #0b1710d3; }
+.ph-room-dialog h2 { margin: 0; color: var(--room-fg); font-size: 1.25rem; }
+.ph-room-dialog p { margin: 9px 0 18px; color: var(--room-muted); font-size: .92rem; line-height: 1.5; }
 .ph-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .ph-spinner { animation: ph-spin 850ms linear infinite; }
 @keyframes ph-spin { to { transform: rotate(360deg); } }

@@ -3,6 +3,7 @@ import { AudioLines, BriefcaseBusiness, Check, ChevronLeft, ClipboardCheck, Hear
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { categories, devicesSchema, difficulties, experienceLevels, interviewConfigSchema, interviewTypes, languages, personalities, questionCounts, type CareerField, type InterviewConfig, type InterviewDetail, type JobPosition } from '../../shared/contracts'
 import { api, ApiError } from '../lib/api'
+import { firebaseAuth } from '../lib/firebase'
 import { useSession } from '../lib/session'
 import { devicesFrom, loadAccountPreferences } from '../lib/preferences'
 import { setupDraftKey, suggestedPractice } from '../lib/practice'
@@ -121,9 +122,10 @@ function SetupWizard({ storageKey, previous }: { storageKey: string; previous?: 
   }, [previous, restored, userId])
 
   const persistDraft = useCallback(() => {
+    if (userId && firebaseAuth?.currentUser?.uid !== userId) return
     const saved: SavedDraft = { draft, step, customField, customPosition, startAttempt: operation.current }
     sessionStorage.setItem(storageKey, JSON.stringify(saved))
-  }, [customField, customPosition, draft, step, storageKey])
+  }, [customField, customPosition, draft, step, storageKey, userId])
   useEffect(persistDraft, [persistDraft])
   useEffect(() => () => request.current?.abort(), [])
 

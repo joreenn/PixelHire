@@ -77,6 +77,7 @@ Open [http://127.0.0.1:5173/register](http://127.0.0.1:5173/register) and use a 
 | `VITE_FIREBASE_AUTH_DOMAIN` | The Web app's `authDomain` |
 | `VITE_FIREBASE_PROJECT_ID` and `FIREBASE_PROJECT_ID` | The same Firebase project ID in both variables |
 | `VITE_FIREBASE_APP_ID` | The Web app identifier from `appId` |
+| `VITE_FIREBASE_APP_CHECK_SITE_KEY` | Optional public reCAPTCHA v3 site key for hosted Firebase App Check |
 | `FIREBASE_CLIENT_EMAIL` | Server-only service account `client_email` |
 | `FIREBASE_PRIVATE_KEY` | Server-only service account `private_key`. Supports the PEM text or literal `\\n` newlines. |
 | `APP_URL` | Exact app origin, such as `http://127.0.0.1:5173` or the Vercel HTTPS origin |
@@ -90,6 +91,12 @@ Open [http://127.0.0.1:5173/register](http://127.0.0.1:5173/register) and use a 
    ```
 
    Open [http://127.0.0.1:5173/register](http://127.0.0.1:5173/register) and register with a test email address. Complete verification on Firebase's hosted page, return to PixelHire, and start a basic interview. Check history after a refresh and test password recovery. The local Firebase emulator and the separate demo can be used without hosted credentials.
+
+### Protect hosted sign-up
+
+PixelHire shows the same confirmation for new and existing addresses. Keep email enumeration protection enabled in Firebase Auth. Firebase can still return an account-exists error directly from its sign-up service, so enable provider-side abuse protection before opening public registration. [Google’s email enumeration guidance](https://docs.cloud.google.com/identity-platform/docs/admin/email-enumeration-protection)
+
+Register the hosted web app in Firebase App Check with a reCAPTCHA v3 key for its hostname. Keep the reCAPTCHA secret in the Firebase console and set `VITE_FIREBASE_APP_CHECK_SITE_KEY` to the public site key for the hosted build. After deployment, confirm that sign-up, sign-in, and password recovery generate verified requests in the App Check dashboard. Then enable enforcement for **Authentication** if available in the project. Use the Firebase emulators for local testing. [Web App Check setup](https://firebase.google.com/docs/app-check/web/recaptcha-provider) · [App Check enforcement](https://firebase.google.com/docs/app-check/enable-enforcement)
 
 ### Update the reference catalog
 

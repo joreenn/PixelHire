@@ -20,6 +20,8 @@ const path = `/interview/${id}`
 const endpoint = `/interviews/${id}`
 const sequence: string[] = []
 const stopTrack = vi.fn()
+const openDialog = vi.fn(function (this: HTMLDialogElement) { this.open = true })
+const closeDialog = vi.fn(function (this: HTMLDialogElement) { this.open = false })
 
 class Recognition {
   static active: Recognition | undefined
@@ -100,12 +102,20 @@ function voiceEvent(segments: [string, boolean][]) {
   })
 }
 
+function approveTranscription() {
+  fireEvent.click(screen.getByRole('button', { name: 'Use microphone' }))
+}
+
 const getUserMedia = vi.fn<(constraints: MediaStreamConstraints) => Promise<MediaStream>>(async () => ({
   active: true, getTracks: () => [{ stop: stopTrack, addEventListener: vi.fn() }],
 }) as unknown as MediaStream)
 
 beforeEach(() => {
   Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } })
+  Object.defineProperties(HTMLDialogElement.prototype, {
+    showModal: { value: openDialog, configurable: true },
+    close: { value: closeDialog, configurable: true },
+  })
 })
 
 afterEach(() => {
@@ -114,10 +124,37 @@ afterEach(() => {
   Utterance.current = undefined
   Recognition.active = undefined
   Reflect.deleteProperty(navigator, 'mediaDevices')
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
+  Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
   vi.resetAllMocks()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
+})
+
+it.each([
+  [true, 'Start microphone'],
+  [false, 'Enable microphone'],
+] as const)('discloses browser transcription before enabling the microphone (preferred: %s)', async (microphone, label) => {
+  mockAudio()
+  vi.mocked(api).mockResolvedValueOnce(report({ microphone }))
+  renderRoom()
+  const control = await screen.findByRole('button', { name: label })
+  fireEvent.click(control)
+  const dialog = screen.getByRole('dialog', { name: 'Use the microphone?' })
+  expect(dialog).toHaveAccessibleDescription(/browser may send microphone audio to its speech recognition service/)
+  expect(getUserMedia).not.toHaveBeenCalled()
+  expect(Recognition.active).toBeUndefined()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Keep typing' }))
+  expect(dialog).not.toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Answer transcript' })).not.toHaveAttribute('readonly')
+  expect(getUserMedia).not.toHaveBeenCalled()
+
+  fireEvent.click(control)
+  approveTranscription()
+  await waitFor(() => expect(Recognition.active).toBeDefined())
+  expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ audio: true, video: false })
 })
 
 it('allows transcript correction and prevents recognition from overlapping an exact replay', async () => {
@@ -134,6 +171,7 @@ it('allows transcript correction and prevents recognition from overlapping an ex
   const mic = await screen.findByRole('button', { name: 'Start microphone' })
   expect(getUserMedia).not.toHaveBeenCalled()
   fireEvent.click(mic)
+  approveTranscription()
   await waitFor(() => expect(sequence).toEqual(['recognize']))
 
   act(() => voiceEvent([['A bridge', false]]))
@@ -165,7 +203,8 @@ it('requires a resolved transcript and allows canceling silence-based submission
   vi.useFakeTimers()
   vi.mocked(api).mockResolvedValueOnce(report({ microphone: true, autoSubmit: true }))
   await act(async () => { renderRoom() })
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start microphone' })) })
+  fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }))
+  await act(async () => { approveTranscription() })
   act(() => voiceEvent([['One completed sentence.', true], ['unfinished', false]]))
   await act(async () => { await vi.advanceTimersByTimeAsync(8_000) })
   expect(screen.queryByRole('button', { name: 'Cancel auto-submit' })).not.toBeInTheDocument()
@@ -187,7 +226,8 @@ it('waits for a fresh visible countdown before submitting a voice answer', async
   const record = report({ microphone: true, autoSubmit: true })
   vi.mocked(api).mockResolvedValue(record)
   await act(async () => { renderRoom() })
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start microphone' })) })
+  fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }))
+  await act(async () => { approveTranscription() })
   await act(async () => { await vi.advanceTimersByTimeAsync(100) })
   act(() => voiceEvent([['The final transcript.', true]]))
   await act(async () => { await vi.advanceTimersByTimeAsync(5_000) })
@@ -217,29 +257,16 @@ it('waits for a fresh visible countdown before submitting a voice answer', async
 
 it.each(['button', 'escape'])('closes the native end dialog before unmounting by %s', async dismissal => {
   const record = report()
-  const showModal = vi.fn(function (this: HTMLDialogElement) { this.open = true })
-  const close = vi.fn(function (this: HTMLDialogElement) { this.open = false })
-  const nativeDialog = HTMLDialogElement.prototype
-  Object.defineProperties(nativeDialog, {
-    showModal: { value: showModal, configurable: true },
-    close: { value: close, configurable: true },
-  })
   vi.mocked(api).mockResolvedValueOnce(record)
-  try {
-    renderRoom()
-    await screen.findByText(record.questions[0].text)
-    fireEvent.click(screen.getByRole('button', { name: 'End interview' }))
-    const dialog = screen.getByRole('dialog', { name: 'End this interview?' })
-    expect(dialog).toBeVisible()
-    if (dismissal === 'button') fireEvent.click(screen.getByRole('button', { name: 'Keep practicing' }))
-    else fireEvent(dialog, new Event('cancel', { cancelable: true }))
-    expect(dialog).not.toBeInTheDocument()
-    expect(close).toHaveBeenCalledOnce()
-  } finally {
-    cleanup()
-    Reflect.deleteProperty(nativeDialog, 'showModal')
-    Reflect.deleteProperty(nativeDialog, 'close')
-  }
+  renderRoom()
+  await screen.findByText(record.questions[0].text)
+  fireEvent.click(screen.getByRole('button', { name: 'End interview' }))
+  const dialog = screen.getByRole('dialog', { name: 'End this interview?' })
+  expect(dialog).toBeVisible()
+  if (dismissal === 'button') fireEvent.click(screen.getByRole('button', { name: 'Keep practicing' }))
+  else fireEvent(dialog, new Event('cancel', { cancelable: true }))
+  expect(dialog).not.toBeInTheDocument()
+  expect(closeDialog).toHaveBeenCalledOnce()
 })
 
 it('lets the server record practice time on pause without sending a duration', async () => {
@@ -317,6 +344,7 @@ it('aborts the pending room operation and releases both streams when unmounted',
     .mockReturnValueOnce(new Promise<InterviewDetail>(resolve => { lateResponse = resolve }))
   const room = renderRoom()
   fireEvent.click(await screen.findByRole('button', { name: 'Start microphone' }))
+  approveTranscription()
   await waitFor(() => expect(Recognition.active).toBeDefined())
   fireEvent.click(screen.getByRole('button', { name: 'Enable camera' }))
   expect(await screen.findByLabelText('Your local camera preview')).toBeVisible()
@@ -341,6 +369,7 @@ it('releases the microphone on terminal recognition failure and only restarts on
   vi.mocked(api).mockResolvedValueOnce(report({ microphone: true }))
   renderRoom()
   fireEvent.click(await screen.findByRole('button', { name: 'Start microphone' }))
+  approveTranscription()
   await waitFor(() => expect(Recognition.active).toBeDefined())
   act(() => voiceEvent([['A completed answer.', true], ['interim text', false]]))
 
@@ -366,6 +395,7 @@ it('ends recognition if the microphone track disconnects', async () => {
   vi.mocked(api).mockResolvedValueOnce(report({ microphone: true }))
   renderRoom()
   fireEvent.click(await screen.findByRole('button', { name: 'Start microphone' }))
+  approveTranscription()
   await waitFor(() => expect(Recognition.active).toBeDefined())
   act(() => track.dispatchEvent(new Event('ended')))
   expect(Recognition.active).toBeUndefined()
@@ -521,7 +551,8 @@ it.each([
   })
   await act(async () => { renderRoom() })
   await act(async () => { await vi.advanceTimersByTimeAsync(50_000) })
-  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start microphone' })) })
+  fireEvent.click(screen.getByRole('button', { name: 'Start microphone' }))
+  await act(async () => { approveTranscription() })
   act(() => Recognition.active?.onspeechstart?.())
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
   if (hasEnd) act(() => Recognition.active?.onspeechend?.())

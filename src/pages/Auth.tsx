@@ -19,6 +19,7 @@ const copy = {
 
 const resetNotice = 'If an account exists for that email, you’ll receive a password reset link.'
 const verificationNotice = 'Check your inbox for a verification link to finish setting up your account.'
+const registrationNotice = 'Check your inbox for a verification link. You can sign in to request a new link or reset your password.'
 
 export default function Auth({ mode }: { mode: Mode }) {
   const { session, loading, demo, setPreview } = useSession()
@@ -38,7 +39,7 @@ export default function Auth({ mode }: { mode: Mode }) {
   const reset = mode === 'reset'
   const code = reset ? new URLSearchParams(location.search).get('oobCode') ?? '' : ''
   const [heading, subtitle, submit] = copy[mode]
-  const needsVerification = !demo && (mode === 'login' || register) && session && !session.user.emailVerified
+  const needsVerification = !demo && (mode === 'login' || (register && !pending)) && session && !session.user.emailVerified
 
   useEffect(() => {
     if (!demo && session?.user.emailVerified && (mode === 'login' || mode === 'register')) navigate(destination, { replace: true })
@@ -89,11 +90,17 @@ export default function Auth({ mode }: { mode: Mode }) {
 
     void run(async () => {
       if (register) {
-        const { user } = await createUserWithEmailAndPassword(auth, email, password)
-        let nameSaved = true
-        try { await updateProfile(user, { displayName: fullName }) } catch { nameSaved = false }
-        await sendEmailVerification(user, emailActionSettings())
-        setNotice(nameSaved ? verificationNotice : `${verificationNotice} You can add your name in your profile after signing in.`)
+        const created = await createUserWithEmailAndPassword(auth, email, password).catch(cause => {
+          if (firebaseErrorCode(cause) === 'auth/email-already-in-use') return null
+          throw cause
+        })
+        if (created) {
+          const { user } = created
+          await updateProfile(user, { displayName: fullName }).catch(() => undefined)
+          await sendEmailVerification(user, emailActionSettings()).catch(() => undefined)
+          if (auth.currentUser === user) await signOut(auth)
+        }
+        navigate('/login', { replace: true, state: { from: destination, notice: registrationNotice } })
       } else if (mode === 'login') {
         const { user } = await signInWithEmailAndPassword(auth, email, password)
         if (user.emailVerified) navigate(destination, { replace: true })

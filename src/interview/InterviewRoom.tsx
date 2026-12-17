@@ -63,7 +63,16 @@ function RoomControl({ label, text, children, onClick, disabled, pressed, danger
   )
 }
 
-function EndDialog({ close, confirm }: { close: () => void; confirm: () => void }) {
+function RoomDialog({ id, title, description, cancelLabel, confirmLabel, danger, close, confirm }: {
+  id: string
+  title: string
+  description: string
+  cancelLabel: string
+  confirmLabel: string
+  danger?: boolean
+  close: () => void
+  confirm: () => void
+}) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const element = dialog.current
@@ -75,12 +84,14 @@ function EndDialog({ close, confirm }: { close: () => void; confirm: () => void 
     close()
   }
   return (
-    <dialog className="ph-end-dialog" ref={dialog} onCancel={(event) => { event.preventDefault(); dismiss() }} aria-labelledby="ph-end-title">
-      <h2 id="ph-end-title">End this interview?</h2>
-      <p>Your submitted answers will be saved. You can copy an unsent draft before opening the report.</p>
+    <dialog className="ph-room-dialog" ref={dialog} onCancel={(event) => { event.preventDefault(); dismiss() }}
+      aria-labelledby={`${id}-title`} aria-describedby={`${id}-description`}>
+      <h2 id={`${id}-title`}>{title}</h2>
+      <p id={`${id}-description`}>{description}</p>
       <div className="ph-dialog-actions">
-        <button type="button" className="ph-secondary" autoFocus onClick={dismiss}>Keep practicing</button>
-        <button type="button" className="ph-danger" onClick={() => { dialog.current?.close(); confirm() }}>End and view results</button>
+        <button type="button" className="ph-secondary" autoFocus onClick={dismiss}>{cancelLabel}</button>
+        <button type="button" className={danger ? 'ph-danger' : 'ph-primary'}
+          onClick={() => { dialog.current?.close(); confirm() }}>{confirmLabel}</button>
       </div>
     </dialog>
   )
@@ -119,6 +130,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const [answer, setAnswer] = useState('')
   const [subtitlesOverride, setSubtitlesOverride] = useState<boolean>()
   const [confirmEnd, setConfirmEnd] = useState(false)
+  const [confirmMicrophone, setConfirmMicrophone] = useState(false)
   const [message, setMessage] = useState<string>()
   const [countdown, setCountdown] = useState<number | null>(null)
   const [autoCancelled, setAutoCancelled] = useState(false)
@@ -127,6 +139,7 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
   const [recoveredDraft, setRecoveredDraft] = useState('')
   const typed = useRef(false)
   const micWanted = useRef(false)
+  const transcriptionAllowed = useRef(false)
   const cameraWasRequested = useRef(false)
   const requestScope = useRef<AbortController | null>(null)
   const inFlight = useRef(false)
@@ -446,13 +459,18 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
     }
   }, [canAutoSubmit, answer])
 
-  const toggleMic = async () => {
+  const toggleMic = async (transcriptionConfirmed = false) => {
     if (mic.stream || mic.pending) {
       releaseMicrophone()
       await stopRecognition()
       return
     }
     if (!detail || !canAnswer || !recognition.supported) return
+    if (!transcriptionAllowed.current && !transcriptionConfirmed) {
+      setConfirmMicrophone(true)
+      return
+    }
+    transcriptionAllowed.current = true
     const connected = await startMic()
     if (!connected) return
     if (!['LISTENING', 'ANSWER_REVIEW'].includes(phaseRef.current)) { stopMic(); return }
@@ -626,7 +644,14 @@ function SessionRoom({ sessionId, initialCamera }: { sessionId: string; initialC
           <RoomControl label="End interview" text="End" danger disabled={!detail || busy || phase === 'ERROR'} onClick={() => setConfirmEnd(true)}><Square size={17} /></RoomControl>
         </div>
       </nav>
-      {confirmEnd && <EndDialog close={() => setConfirmEnd(false)} confirm={() => end(true)} />}
+      {confirmEnd && <RoomDialog id="ph-end" title="End this interview?"
+        description="Your submitted answers will be saved. You can copy an unsent draft before opening the report."
+        cancelLabel="Keep practicing" confirmLabel="End and view results" danger
+        close={() => setConfirmEnd(false)} confirm={() => end(true)} />}
+      {confirmMicrophone && <RoomDialog id="ph-transcription" title="Use the microphone?"
+        description="Your browser may send microphone audio to its speech recognition service for transcription. PixelHire saves the answer text you submit. You can also type your answer."
+        cancelLabel="Keep typing" confirmLabel="Use microphone" close={() => setConfirmMicrophone(false)}
+        confirm={() => { setConfirmMicrophone(false); void toggleMic(true) }} />}
     </main>
   )
 }

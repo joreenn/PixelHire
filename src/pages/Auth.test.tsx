@@ -25,8 +25,8 @@ vi.mock('../lib/session', () => ({
 function showPage(mode: 'login' | 'register' | 'forgot' | 'reset' | 'action', { from, search }: { from?: string; search?: string } = {}) {
   return render(<MemoryRouter initialEntries={[{ pathname: '/', search, state: { from } }]}>
     <Routes>
-      <Route path="/" element={mode === 'action' ? <EmailAction/> : <Auth mode={mode}/>}/>
-      <Route path="/login" element={<Auth mode="login"/>}/>
+      <Route path="/" element={mode === 'action' ? <EmailAction/> : <Auth key={mode} mode={mode}/>}/>
+      <Route path="/login" element={<Auth key="sign-in" mode="login"/>}/>
       <Route path="/dashboard" element={<h1>Dashboard</h1>}/>
       <Route path="/history" element={<h1>History</h1>}/>
     </Routes>
@@ -48,6 +48,9 @@ beforeEach(() => {
   session.demo = false
   auth.currentUser = null
   user.emailVerified = true
+  sdk.updateProfile.mockResolvedValue(undefined)
+  sdk.sendEmailVerification.mockResolvedValue(undefined)
+  sdk.signOut.mockImplementation(async () => { auth.currentUser = null })
 })
 afterEach(cleanup)
 
@@ -67,7 +70,10 @@ describe('Firebase account forms', () => {
   it('creates a Firebase account, saves the display name, and requests verification once', async () => {
     let complete: (() => void) | undefined
     sdk.createUserWithEmailAndPassword.mockImplementation(() => new Promise(resolve => {
-      complete = () => resolve({ user: { ...user, emailVerified: false } })
+      complete = () => {
+        auth.currentUser = { ...user, emailVerified: false }
+        resolve({ user: auth.currentUser })
+      }
     }))
     showPage('register')
     enter('Full name', 'Maya Santos')
@@ -79,11 +85,28 @@ describe('Firebase account forms', () => {
     submit('Please wait…')
     expect(sdk.createUserWithEmailAndPassword).toHaveBeenCalledExactlyOnceWith(auth, 'maya@example.com', 'SomeLongPhrase24!')
     complete?.()
-    expect(await screen.findByRole('status')).toHaveTextContent('Check your inbox')
+    expect(await screen.findByRole('status')).toHaveTextContent('Check your inbox for a verification link. You can sign in to request a new link or reset your password.')
+    expect(screen.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+    expect(sdk.signOut).toHaveBeenCalledExactlyOnceWith(auth)
     expect(sdk.updateProfile).toHaveBeenCalledWith(expect.objectContaining({ emailVerified: false }), { displayName: 'Maya Santos' })
     expect(sdk.sendEmailVerification).toHaveBeenCalledWith(expect.objectContaining({ emailVerified: false }), {
       url: `${window.location.origin}/login`, handleCodeInApp: false,
     })
+  })
+
+  it('shows the same sign-up confirmation for an existing email address', async () => {
+    sdk.createUserWithEmailAndPassword.mockRejectedValueOnce({ code: 'auth/email-already-in-use' })
+    showPage('register')
+    enter('Full name', 'Maya Santos')
+    enter('Email address', 'maya@example.com')
+    enter(/^Password/, 'SomeLongPhrase24!')
+    enter('Confirm password', 'SomeLongPhrase24!')
+    submit('Create Account')
+    expect(await screen.findByRole('status')).toHaveTextContent('Check your inbox for a verification link. You can sign in to request a new link or reset your password.')
+    expect(screen.getByRole('heading', { name: 'Welcome back' })).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(sdk.sendEmailVerification).not.toHaveBeenCalled()
+    expect(sdk.signOut).not.toHaveBeenCalled()
   })
 
   it('blocks mismatched sign-up passwords', async () => {

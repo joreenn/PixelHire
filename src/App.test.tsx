@@ -7,6 +7,7 @@ import { defaultProfile, defaultSettings } from '../shared/account'
 import { interviewConfigSchema } from '../shared/contracts'
 import { App } from './App'
 import { api } from './lib/api'
+import { setupDraftKey } from './lib/practice'
 import { SessionProvider } from './lib/session'
 
 type Verification = { claims: { email_verified: boolean } }
@@ -88,9 +89,14 @@ afterEach(() => {
 })
 
 it('clears protected data and local screen state while verifying a different account', async () => {
+  const firstDraft = setupDraftKey(first.uid)
+  const repeatedDraft = `${firstDraft}/interview/repeat`
+  sessionStorage.setItem(firstDraft, 'active draft')
+  sessionStorage.setItem(repeatedDraft, 'practice-again draft')
   render(<MemoryRouter initialEntries={['/history']}><SessionProvider><App/></SessionProvider></MemoryRouter>)
   await changeAccount(first)
   expect(await screen.findByText('first account interview')).toBeVisible()
+  expect(sessionStorage.getItem(firstDraft)).toBe('active draft')
   fireEvent.change(screen.getByLabelText('Job position'), { target: { value: 'first account filter' } })
 
   const refresh = deferred<Verification>()
@@ -102,6 +108,8 @@ it('clears protected data and local screen state while verifying a different acc
   const verification = deferred<Verification>()
   second.getIdTokenResult.mockReturnValueOnce(verification.promise)
   await changeAccount(second)
+  expect(sessionStorage.getItem(firstDraft)).toBeNull()
+  expect(sessionStorage.getItem(repeatedDraft)).toBeNull()
   expect(screen.queryByText('first account interview')).toBeNull()
   expect(screen.queryByRole('heading', { name: 'Interview history' })).toBeNull()
 
@@ -110,6 +118,28 @@ it('clears protected data and local screen state while verifying a different acc
   await act(async () => { verification.resolve(verified) })
   expect(await screen.findByText('second account interview')).toBeVisible()
   expect(screen.getByLabelText('Job position')).toHaveValue('')
+})
+
+it('removes the account’s setup drafts from the tab when signing out', async () => {
+  signOut.mockImplementation(async () => {
+    auth.currentUser = null
+    notify(null)
+  })
+  const ownDraft = setupDraftKey(first.uid)
+  sessionStorage.setItem(ownDraft, 'my draft')
+  sessionStorage.setItem(setupDraftKey(second.uid), 'draft left from a previous visit')
+  render(<MemoryRouter initialEntries={['/history']}><SessionProvider><App/></SessionProvider></MemoryRouter>)
+  await changeAccount(first)
+  expect(await screen.findByText('first account interview')).toBeVisible()
+  expect(sessionStorage.getItem(ownDraft)).toBe('my draft')
+  expect(sessionStorage.getItem(setupDraftKey(second.uid))).toBeNull()
+  const legacyDraft = `pixelhire.setup.${first.uid}`
+  sessionStorage.setItem(legacyDraft, 'draft written by an older tab')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  expect(await screen.findByRole('heading', { name: 'Welcome back' })).toBeVisible()
+  expect(sessionStorage.getItem(ownDraft)).toBeNull()
+  expect(sessionStorage.getItem(legacyDraft)).toBeNull()
 })
 
 it('cancels old account requests before sending or applying a stale response', async () => {

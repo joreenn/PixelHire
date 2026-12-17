@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import { onIdTokenChanged } from 'firebase/auth'
 import { api, setRequestAccount } from './api'
 import { firebaseAuth } from './firebase'
+import { clearInactiveSetupDrafts } from './practice'
 import type { Settings } from './preferences'
 
 type Theme = Settings['theme']
@@ -57,19 +58,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const auth = firebaseAuth
-    if (!auth) return
+    if (!auth) {
+      clearInactiveSetupDrafts()
+      return
+    }
     let revision = 0
-    let observedUser: string | null = null
+    let observedUser: string | null | undefined
     const unsubscribe = onIdTokenChanged(auth, user => {
       const observed = ++revision
+      const nextUser = user?.uid ?? null
+      const accountChanged = observedUser !== nextUser
+      observedUser = nextUser
+      if (accountChanged) clearInactiveSetupDrafts(user?.uid)
       if (!user) {
-        observedUser = null
         setRequestAccount(null)
         setAuthentication({ session: null, loading: false })
         return
       }
-      if (observedUser !== user.uid) {
-        observedUser = user.uid
+      if (accountChanged) {
         setRequestAccount(null)
         setAuthentication({ session: null, loading: true })
       }
